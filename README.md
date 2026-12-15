@@ -84,6 +84,21 @@ icm import --from-export old.jsonl
 To undo everything, close all sessions that use ICM and copy the backup over the
 database shown by `icm config`.
 
+## Why `icm health` still shows warnings
+
+Its labels measure size and recent use, not correctness (checked in ICM 0.11.6):
+
+| Label | Meaning |
+|---|---|
+| needs consolidation | the topic holds more than 5 memories |
+| stale | weight below 0.5, and not used for more than 14 days |
+| NEEDS ATTENTION | both apply to the topic |
+
+A topic with 30 correct, distinct decisions is always flagged, and memories of a
+project you have not opened lately turn stale without being wrong. A dream keeps
+both on purpose. Better signs of progress are fewer wrong or repeated memories
+in your sessions, and fewer changes proposed by each new dream.
+
 ## Background
 
 The design draws on these sources, summarised here in our own words:

@@ -195,6 +195,13 @@ which holds copies of the memories. To undo:
   backup file over the database shown by `icm config`. This also loses whatever
   was stored since.
 
+If the user asks why `icm health` still shows warnings, explain what it counts.
+"Needs consolidation" means a topic holds more than 5 memories, and "stale"
+means a weight below 0.5 and no use for over 14 days. Neither says a memory is
+wrong, so a good dream leaves many of them. Do not present a lower count as proof
+of quality either: every correction resets the weight, which clears the flag. Never
+delete or consolidate memories just to clear a warning.
+
 ## What to avoid
 
 `icm consolidate` and `consolidate-all` compress a whole topic into one
