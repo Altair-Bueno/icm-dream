@@ -25,6 +25,8 @@ WATCHED = ("topic", "summary", "importance", "updated_at")
 STORED = WATCHED + ("created_at", "weight", "access_count", "raw_excerpt")
 STATE_FILE = "state.json"
 FILE_CHARS = 60_000
+PROJECT_PREFIXES = ("context-", "decisions-")
+SHARED = "shared"
 
 
 class DreamError(Exception):
@@ -92,6 +94,46 @@ def render(memory_id, memory):
     return text
 
 
+def project_of(topic):
+    for prefix in PROJECT_PREFIXES:
+        if topic.startswith(prefix) and len(topic) > len(prefix):
+            return topic[len(prefix):]
+    return SHARED
+
+
+def group_all_topics(min_group):
+    counts = {}
+    for memory in list_memories("--all"):
+        counts[memory["topic"]] = counts.get(memory["topic"], 0) + 1
+    projects = {}
+    for topic in sorted(counts):
+        projects.setdefault(project_of(topic), []).append(topic)
+    groups = {}
+    for project, topics in projects.items():
+        large = sum(counts[topic] for topic in topics) >= min_group
+        groups.setdefault(project if large else SHARED, []).extend(topics)
+    return groups
+
+
+def requested_groups(args):
+    if not args.topics:
+        return list(group_all_topics(args.min_group).items())
+    groups = []
+    for argument in args.topics:
+        topics = list(dict.fromkeys(filter(None, argument.split(","))))
+        projects = {project_of(topic) for topic in topics}
+        groups.append((projects.pop() if len(projects) == 1 else SHARED, topics))
+    return groups
+
+
+def unique_name(project, taken):
+    base = re.sub(r"[^A-Za-z0-9_.-]+", "-", project)
+    name, number = base, 2
+    while name in taken:
+        name, number = f"{base}-{number}", number + 1
+    return name
+
+
 def read(args):
     directory = Path(args.dir)
     directory.mkdir(parents=True, exist_ok=True)
@@ -100,10 +142,10 @@ def read(args):
     state = {}
     groups = []
     written = 0
-    for group in args.topics:
+    for project, topics in requested_groups(args):
         files = [""]
         counts = {}
-        for topic in dict.fromkeys(filter(None, group.split(","))):
+        for topic in topics:
             memories = sorted(list_memories("--topic", topic), key=lambda m: m["created_at"])
             counts[topic] = len(memories)
             for memory in memories:
@@ -120,7 +162,8 @@ def read(args):
             path = directory.resolve() / f"memories-{written:02d}.md"
             path.write_text(text, encoding="utf-8")
             paths.append(str(path))
-        groups.append({"topics": counts, "characters": sum(map(len, files)), "files": paths})
+        name = unique_name(project, {group["name"] for group in groups})
+        groups.append({"name": name, "topics": counts, "characters": sum(map(len, files)), "files": paths})
     saved = {"database": str(database_path()), "memories": state}
     (directory / STATE_FILE).write_text(json.dumps(saved, ensure_ascii=False), encoding="utf-8")
     print(json.dumps({"groups": groups}, indent=2))
@@ -339,7 +382,12 @@ def main():
     parser = argparse.ArgumentParser(description="Read ICM memories and apply a reviewed plan")
     commands = parser.add_subparsers(dest="command", required=True)
     reader = commands.add_parser("read", help="write memories to files for review")
-    reader.add_argument("topics", nargs="+", help="comma-separated topics; each argument is reviewed as one group")
+    reader.add_argument(
+        "topics", nargs="*", help="comma-separated topics, one group per argument; default: all, grouped by project"
+    )
+    reader.add_argument(
+        "--min-group", type=positive, default=20, help="smaller projects join the shared group (default: 20)"
+    )
     reader.set_defaults(run=read)
     shower = commands.add_parser("show", help="print memories in full")
     shower.add_argument("ids", nargs="+")

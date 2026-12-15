@@ -18,31 +18,38 @@ when running `read`; the later commands stay on the database that was read.
 
 ## 1. Choose the scope
 
-Run `icm --read-only health`. Unless the user named topics, take the current
-project's topics (`context-<project>`, `decisions-<project>`) plus
-`preferences` and `errors-resolved`. Those are what sessions here actually
-load.
+Dream every topic unless the user named some or asked for one project. For one
+project, take its `context-<project>` and `decisions-<project>` topics plus
+shared ones such as `preferences` and `errors-resolved`.
 
-If the user wants everything dreamed, make one group per project, with its own
-repository, and one more group for the shared topics. Do it in a single dream
-rather than one per project: each `apply` takes a backup and removes old ones,
-so several in a row would delete the backup from before the first change.
+Everything belongs in a single dream, not one per project: each `apply` takes a
+backup and removes old ones, so several in a row could delete the backup from
+before the first change.
 
 Session transcripts are the best evidence for what really happened, but they
 hold everything the user ever typed. Ask once whether this dream may search
-this project's transcripts (`~/.claude/projects/<path with dashes>`), unless
-the user already said. If they decline or no one can answer, go on without them.
+the transcripts of the projects involved
+(`~/.claude/projects/<path with dashes>`), unless the user already said. If they decline or no one can answer, go on without them.
 
 ## 2. Read
 
 ```bash
-python3 <skill>/scripts/dream.py read --dir <dir> <topic>,<topic>... [<another group>...]
+python3 <skill>/scripts/dream.py read --dir <dir>
+python3 <skill>/scripts/dream.py read --dir <dir> <topic>,<topic> [<another group>...]
 ```
 
-This writes the memories to files and prints the counts and paths. Leave the
-files unread if the workflow will review them: keeping them out of this session
-is what makes the dream cheap. Avoid `icm recall` for this, because it counts as
-a use and inflates the access statistics of everything you inspect.
+Without topics it reads everything and makes one group per project, with small
+projects and shared topics together in a `shared` group. It writes the memories
+to files and prints each group's name, counts and paths. Leave the files unread
+if the workflow will review them: keeping them out of this session is what makes
+the dream cheap. Avoid `icm recall` for this, because it counts as a use and
+inflates the access statistics of everything you inspect.
+
+Find the repository of each project group, since claims can only be checked
+against the code. Try the current repository, then folders next to it with the
+project's name. Ask the user once about any you cannot find, and leave `repo`
+out for those that stay unknown. For `shared`, use the folder that contains the
+projects if there is one.
 
 ## 3. Review
 
@@ -51,7 +58,8 @@ bundled workflow. This skill is the authorization to call it. Haiku surveys the
 memories at low effort, Sonnet judges the findings and checks the plan, and
 Opus investigates what Sonnet could not settle, using the repository, `gh` or
 `glab`, and connected tools, all read-only. That is at most eleven agents per
-group unless a group exceeds six files.
+group unless a group exceeds six files. Tell the user how many memories and
+groups there are before starting, because a large store uses many tokens.
 
 ```
 Workflow({
@@ -59,8 +67,9 @@ Workflow({
   args: {
     dir: "<dir>", script: "<skill>/scripts/dream.py",
     groups: [{
-      name: "<project>", repo: "<its repository>",
+      name: "<name printed by read>",
       files: [<files printed by read for this group>],
+      repo: "<its repository, if known>",
       transcripts: "<only if the user allowed it>"
     }]
   }

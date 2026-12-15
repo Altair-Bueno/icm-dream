@@ -84,6 +84,14 @@ class DreamTest(unittest.TestCase):
         self.assertIn("Uses SQLite", shown)
         self.assertNotIn("Postgres", shown)
 
+    def test_without_topics_everything_is_grouped_by_project(self):
+        for topic in ("context-app", "decisions-app", "context-tiny"):
+            self.icm("store", "-t", topic, "-c", f"Unique fact about {topic}", "--no-embeddings")
+        result = json.loads(self.dream("read", "--min-group", "2").stdout)
+        groups = {group["name"]: set(group["topics"]) for group in result["groups"]}
+        self.assertEqual(groups, {"app": {"context-app", "decisions-app"},
+                                  "shared": {"context-tiny", "preferences", "t"}})
+
     def test_a_topic_belongs_to_one_group(self):
         self.assert_rejected(self.dream("read", "t", "preferences,t"), "more than one group")
 

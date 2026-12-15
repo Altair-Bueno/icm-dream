@@ -1,9 +1,20 @@
 {
   "name": "icm-dream",
-  "description": "Reviewed memory maintenance for ICM: merge duplicates, retire superseded memories, check claims against the code and promote lasting decisions to memoirs.",
+  "description": "Reviewed memory maintenance for ICM: merge duplicates, correct or retire disproved memories and promote lasting decisions, with a backup and your approval before anything changes.",
   "version": "0.1.0",
   "author": {
     "name": "Altair-Bueno"
   },
-  "keywords": ["icm", "memory", "dream", "consolidation", "maintenance"]
+  "keywords": [
+    "icm",
+    "memory",
+    "agent-memory",
+    "dream",
+    "consolidation",
+    "maintenance",
+    "claude-code"
+  ],
+  "homepage": "https://github.com/Altair-Bueno/icm-dream",
+  "repository": "https://github.com/Altair-Bueno/icm-dream",
+  "license": "MIT OR Apache-2.0"
 }

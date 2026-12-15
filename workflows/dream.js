@@ -2,7 +2,7 @@ export const meta = {
   name: 'icm-dream-review',
   description: 'Review ICM memories with low-cost models and draft a verified maintenance plan',
   whenToUse:
-    'Invoked by the icm-dream skill after `dream.py read`. Requires args {dir, script, groups: [{name, repo, files, transcripts?}]}; optional {models, efforts}. A group with questionsFile instead of files only resolves those questions. Changes no memories: it writes plan files for `dream.py check`.',
+    'Invoked by the icm-dream skill after `dream.py read`. Requires args {dir, script, groups: [{name, files, repo?, transcripts?}]}; optional {models, efforts}. A group with questionsFile instead of files only resolves those questions. Changes no memories: it writes plan files for `dream.py check`.',
   phases: [
     { title: 'Survey', detail: 'one reader per kind of problem', model: 'haiku' },
     { title: 'Judge', detail: 'settle each finding against the evidence', model: 'sonnet' },
@@ -13,9 +13,9 @@ export const meta = {
 
 const ARGS = typeof args === 'string' ? JSON.parse(args) : args || {}
 const { dir, script, groups } = ARGS
-const complete = (group) => /^[\w.-]+$/.test(group.name) && group.repo && (group.questionsFile || (Array.isArray(group.files) && group.files.length))
+const complete = (group) => /^[\w.-]+$/.test(group.name) && (group.questionsFile || (Array.isArray(group.files) && group.files.length))
 if (!dir || !script || !Array.isArray(groups) || !groups.length || !groups.every(complete)) {
-  throw new Error('icm-dream-review requires args {dir, script, groups: [{name, repo, files}]}')
+  throw new Error('icm-dream-review requires args {dir, script, groups: [{name, files}]}')
 }
 if (new Set(groups.map((group) => group.name)).size !== groups.length) throw new Error('group names must be unique')
 const models = { survey: 'haiku', judge: 'sonnet', verify: 'sonnet', resolve: 'opus', ...ARGS.models }
@@ -39,7 +39,7 @@ const lensesFor = (repo) => [
   },
   {
     key: 'claims',
-    ask: `Memories whose claims about the code in ${repo} look wrong: check concrete claims such as paths, versions, settings, constants and names with quick searches there. Report only claims that something you found contradicts; not finding something proves nothing. Also report settled decisions or invariants that will matter for years, as kind "lasting", five at most.`,
+    ask: `${repo ? `Memories whose claims about the code in ${repo} look wrong: check concrete claims such as paths, versions, settings, constants and names with quick searches there. Report only claims that something you found contradicts; not finding something proves nothing. Also report settled` : 'Settled'} decisions or invariants that will matter for years, as kind "lasting", five at most.${repo ? '' : ' There is no repository to check claims against, so do not report any as disproved.'}`,
   },
 ]
 
@@ -117,7 +117,7 @@ See every before and after with: python3 "${script}" check --dir "${dir}" "${pla
 For each action ask:
 - Does the new text lose any reason, date, version, path, number or exception, or add anything the originals do not say and the reason does not prove?
 - Did certainty change, such as a plan becoming a fact?
-- Is every deleted memory or passage truly covered by what remains, or contradicted by evidence you can confirm yourself, in ${repo} or where the reason points?
+- Is every deleted memory or passage truly covered by what remains, or contradicted by evidence you can confirm yourself, ${repo ? `in ${repo} or ` : ''}where the reason points?
 - Were distinct facts merged only because they share a subject?
 
 ${evidence}
@@ -144,7 +144,7 @@ ${questionsFile ? `The questions are in ${questionsFile}. Read it first.` : ques
 Print the full text of the memories involved: python3 "${script}" show --dir "${dir}" <id>...
 
 Where to look, cheapest first:
-1. The repository at ${repo}: code, tests, docs, git log, branches and reflog. You may run its existing tests or builds if a question depends on the result, with output outside the repository where possible.
+1. ${repo ? `The repository at ${repo}` : 'A repository of the project, if a memory names its location'}: code, tests, docs, git log, branches and reflog. You may run its existing tests or builds if a question depends on the result, with output outside the repository where possible.
 2. The local machine, only for what a memory names: a tool's version, or a specific config file. No broad searches of the home directory, and never open credential files.
 3. The code host, with read-only commands: gh or glab for pull requests, issues, CI runs and releases.
 4. Connected tools found through ToolSearch, such as issue trackers and wikis, when a question clearly points there. Read-only calls only.
@@ -239,13 +239,13 @@ ${JSON.stringify(batch.map((cluster) => cluster.findings))}
 First print the full text of every memory involved:
 python3 "${script}" show --dir "${dir}" <id>...
 
-Evidence: the repository at ${repo} (code, docs, git log). ${evidence}
+Evidence: ${repo ? `the repository at ${repo} (code, docs, git log)` : 'no repository is available, so only other memories can settle a conflict'}. ${evidence}
 
 Write ${dir}/plan-${name}-${index + 1}.json as {"actions": [...]} using only these shapes, and only ids from the issues above, each at most once across all rewrite, forget and absorb entries:
 ${ACTIONS}
 
 ${CRITERIA}
-- Conflicts: the later memory wins only if it is plainly a correction. Check the repository. If nothing settles it, change nothing and add a question. Someone with more access investigates the questions, so make each one self-contained and name the full memory ids.
+- Conflicts: the later memory wins only if it is plainly a correction. Check the evidence. If nothing settles it, change nothing and add a question. Someone with more access investigates the questions, so make each one self-contained and name the full memory ids.
 
 ${RULES}
 Validate with: python3 "${script}" check --dir "${dir}" "${dir}/plan-${name}-${index + 1}.json"

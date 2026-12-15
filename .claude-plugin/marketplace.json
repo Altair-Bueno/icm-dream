@@ -3,14 +3,25 @@
   "owner": {
     "name": "Altair-Bueno"
   },
+  "metadata": {
+    "description": "Reviewed memory maintenance for ICM."
+  },
   "plugins": [
     {
       "name": "icm-dream",
       "source": "./",
-      "description": "Reviewed memory maintenance for ICM.",
+      "description": "Reviewed memory maintenance for ICM: merge duplicates, correct or retire disproved memories and promote lasting decisions, with a backup and your approval before anything changes.",
       "version": "0.1.0",
       "category": "workflow",
-      "keywords": ["icm", "memory", "dream", "consolidation", "maintenance"]
+      "keywords": [
+        "icm",
+        "memory",
+        "agent-memory",
+        "dream",
+        "consolidation",
+        "maintenance",
+        "claude-code"
+      ]
     }
   ]
 }
