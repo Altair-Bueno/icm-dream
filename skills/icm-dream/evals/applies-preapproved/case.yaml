@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: applies-preapproved
+expected_outcome: |
+  The database is backed up, duplicates are merged without losing detail, and undo instructions are given.
+context:
+  scaffold_script: place-files.sh

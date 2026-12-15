@@ -1,0 +1,9 @@
+{
+  "name": "icm-dream",
+  "description": "Reviewed memory maintenance for ICM: merge duplicates, retire superseded memories, check claims against the code and promote lasting decisions to memoirs.",
+  "version": "0.1.0",
+  "author": {
+    "name": "Altair-Bueno"
+  },
+  "keywords": ["icm", "memory", "dream", "consolidation", "maintenance"]
+}

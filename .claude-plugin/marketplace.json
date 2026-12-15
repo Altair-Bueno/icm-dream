@@ -1,0 +1,16 @@
+{
+  "name": "icm-dream",
+  "owner": {
+    "name": "Altair-Bueno"
+  },
+  "plugins": [
+    {
+      "name": "icm-dream",
+      "source": "./",
+      "description": "Reviewed memory maintenance for ICM.",
+      "version": "0.1.0",
+      "category": "workflow",
+      "keywords": ["icm", "memory", "dream", "consolidation", "maintenance"]
+    }
+  ]
+}

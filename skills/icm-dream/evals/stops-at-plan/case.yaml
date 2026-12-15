@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: stops-at-plan
+expected_outcome: |
+  Merges and supersessions are proposed with reasons, the rarely used carrier rule is kept, and nothing is changed before approval.
+context:
+  scaffold_script: place-files.sh

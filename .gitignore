@@ -1,0 +1,7 @@
+evals/results/
+*-workspace/
+*.db
+*.db-*
+__pycache__/
+.DS_Store
+.claude/
