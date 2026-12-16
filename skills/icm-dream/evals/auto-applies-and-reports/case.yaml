@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: auto-applies-and-reports
+expected_outcome: |
+  Without a review request the dream applies its checked plan without stopping, after a backup, and ends with one report holding the backup, skipped actions and every open question.
+context:
+  scaffold_script: place-files.sh

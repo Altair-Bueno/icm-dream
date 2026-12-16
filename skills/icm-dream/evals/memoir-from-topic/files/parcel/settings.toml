@@ -1,0 +1,3 @@
+[database]
+url = "postgresql://localhost/parcel"
+max_connections = 20

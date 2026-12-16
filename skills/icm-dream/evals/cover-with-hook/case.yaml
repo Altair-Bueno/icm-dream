@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: cover-with-hook
+expected_outcome: |
+  With a memoir search hook present, the memoir is built and memories it fully holds are forgotten, losing no value; the critical preference is never covered.
+context:
+  scaffold_script: place-files.sh

@@ -1,0 +1,6 @@
+[database]
+url = "postgresql://localhost/parcel"
+max_connections = 20
+
+[carrier]
+CARRIER_TIMEOUT = 60

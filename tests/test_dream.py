@@ -1,71 +1,50 @@
 import json
-import os
-import subprocess
 import sys
-import tempfile
 import unittest
 from pathlib import Path
 
-SCRIPT = Path(__file__).parents[1] / "skills/icm-dream/scripts/dream.py"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from support import DreamCase, record
+
+ORDERS_POOL = (
+    "The orders service writes every order row to PostgreSQL through the shared pool in src/db/pool.rs, "
+    "which caps connections with --max-conn so the batch importer cannot starve the API. Reads for the "
+    "dashboard go through the same pool, and slow queries are logged once they pass two seconds. The pool "
+    "is created once at start-up and handed to each handler through the app state, never opened per request."
+)
+CORRECTION = (
+    "The assistant said the integration tests run with cargo nextest, but the user corrected it: "
+    "they run with make integration, which also starts the database container first."
+)
+DEFINITION = "Orders live in PostgreSQL 17; one pool in src/db/pool.rs, capped by --max-conn, serves API and importer."
 
 
-def record(memory_id, topic, summary, importance="high"):
-    stamp = "2026-11-01T10:00:00Z"
-    return {
-        "type": "memory", "id": memory_id, "created_at": stamp, "updated_at": stamp,
-        "last_accessed": stamp, "access_count": 0, "weight": 0.5, "topic": topic,
-        "summary": summary, "raw_excerpt": None, "keywords": [], "importance": importance,
-        "source": {"type": "manual"}, "related_ids": [], "scope": "user",
-    }
+def full_dream_inputs(case):
+    case.seed(record("D", "t", ORDERS_POOL), record("E", "t", CORRECTION))
+    case.enable_memoir_search()
+    read = case.dream("read", "t")
+    case.assertEqual(read.returncode, 0, read.stderr)
+    plan = case.plan({"op": "rewrite", "id": "B", "content": "Uses PostgreSQL 17 for the orders database",
+                      "absorb": ["A"], "reason": "duplicate"})
+    spec = case.write_json("memoir-orders.json", {
+        "memoir": "orders-db", "description": "How the orders service stores its data",
+        "sources": ["B", "D"],
+        "concepts": [{"name": "overview", "definition": DEFINITION,
+                      "labels": ["type:decision", "src:B", "src:D"], "covers": ["B", "D"], "links": []}],
+    })
+    notes = case.write_json("feedback-app.json", {"records": [{
+        "topic": "feedback-app", "source_id": "E",
+        "context": "running the integration tests of the orders service",
+        "predicted": "they run with cargo nextest",
+        "corrected": "they run with make integration",
+        "reason": "make integration starts the database container first",
+        "evidence_quote": "they run with make integration",
+    }], "rejected": []})
+    return plan, spec, notes
 
 
-class DreamTest(unittest.TestCase):
-    def setUp(self):
-        directory = tempfile.TemporaryDirectory()
-        self.addCleanup(directory.cleanup)
-        self.dir = Path(directory.name)
-        self.env = {**os.environ, "ICM_DB": str(self.dir / "icm.db")}
-        seed = self.dir / "seed.jsonl"
-        rows = [
-            {"type": "header", "icm_export_version": 1, "exported_at": "2026-12-01T00:00:00Z",
-             "db_path": "seed", "embedding_dims": 1024,
-             "counts": {"memories": 4, "facts": 0, "feedback": 0}},
-            record("A", "t", "Uses Postgres"),
-            record("B", "t", "Uses PostgreSQL 17"),
-            record("C", "t", "Uses SQLite"),
-            record("P", "preferences", "Prefers tabs", "critical"),
-        ]
-        seed.write_text("\n".join(map(json.dumps, rows)) + "\n")
-        self.icm("import", "--from-export", str(seed))
-        self.assertEqual(set(self.memories()), {"A", "B", "C", "P"})
-
-    def icm(self, *args):
-        return subprocess.run(["icm", *args], env=self.env, check=True,
-                              capture_output=True, text=True).stdout
-
-    def memories(self):
-        return {m["id"]: m for m in json.loads(self.icm("--read-only", "list", "-a", "-f", "json"))}
-
-    def dream(self, command, *args):
-        return subprocess.run(
-            [sys.executable, str(SCRIPT), command, "--dir", str(self.dir / "work"), *args],
-            env=self.env, capture_output=True, text=True)
-
-    def plan(self, *actions):
-        path = self.dir / "plan.json"
-        path.write_text(json.dumps({"actions": actions}))
-        return str(path)
-
-    def backups(self):
-        return list(self.dir.glob("icm.db.pre-dream-*"))
-
-    def assert_rejected(self, result, text):
-        before = {"A", "B", "C", "P"}
-        self.assertEqual(result.returncode, 1, result.stdout)
-        self.assertIn(text, result.stderr)
-        self.assertEqual(set(self.memories()), before)
-        self.assertEqual(self.backups(), [])
-
+class DreamTest(DreamCase):
     def test_read_leaves_usage_untouched(self):
         before = self.memories()
         self.assertEqual(self.dream("read", "t").returncode, 0)
@@ -162,10 +141,22 @@ class DreamTest(unittest.TestCase):
         self.assertEqual(self.dream("apply", again).returncode, 0)
         self.assertIn("PostgreSQL 18", self.icm("memoir", "inspect", "--memoir", "m", "db"))
 
-    def test_refuses_memory_changed_since_read(self):
+    def test_drift_skips_only_that_action(self):
         self.dream("read", "t")
-        self.icm("update", "C", "--content", "Uses SQLite for tests")
-        self.assert_rejected(self.dream("apply", self.plan({"op": "forget", "id": "C", "reason": "x"})), "changed")
+        self.icm("update", "C", "--content", "Uses SQLite for tests", "--no-embeddings")
+        plan = self.plan({"op": "forget", "id": "C", "reason": "x"},
+                         {"op": "edit", "id": "B", "reason": "upgrade",
+                          "replacements": [{"find": "17", "replace": "18"}]})
+        applied = self.dream("apply", plan)
+        self.assertEqual(applied.returncode, 0, applied.stderr)
+        memories = self.memories()
+        self.assertEqual(memories["C"]["summary"], "Uses SQLite for tests")
+        self.assertEqual(memories["B"]["summary"], "Uses PostgreSQL 18")
+        report = json.loads((self.work / "report.json").read_text())
+        self.assertEqual([(skip["n"], skip["ids"], skip["status"]) for skip in report["skipped"]],
+                         [(1, ["C"], "DRIFT")])
+        self.assertEqual([entry["n"] for entry in report["applied"]], [2])
+        self.assertIn("DRIFT", applied.stdout)
 
     def test_later_commands_keep_using_the_database_that_was_read(self):
         self.dream("read", "t")
@@ -187,12 +178,66 @@ class DreamTest(unittest.TestCase):
         plan = self.plan({"op": "rewrite", "id": "A", "content": "x", "absorb": ["A"], "reason": "x"})
         self.assert_rejected(self.dream("apply", plan), "more than once")
 
-    def test_critical_needs_flag(self):
+    def test_critical_is_applied_and_reported_unless_held(self):
         self.dream("read", "preferences")
         plan = self.plan({"op": "forget", "id": "P", "reason": "x"})
-        self.assert_rejected(self.dream("apply", plan), "--allow-critical")
-        self.assertEqual(self.dream("apply", "--allow-critical", plan).returncode, 0)
+        held = self.dream("apply", "--hold-critical", plan)
+        self.assertEqual(held.returncode, 0, held.stderr)
+        self.assertIn("P", self.memories())
+        report = json.loads((self.work / "report.json").read_text())
+        self.assertEqual([skip["status"] for skip in report["skipped"]], ["HELD_CRITICAL"])
+        self.assertEqual(report["applied"], [])
+        applied = self.dream("apply", plan)
+        self.assertEqual(applied.returncode, 0, applied.stderr)
         self.assertNotIn("P", self.memories())
+        report = json.loads((self.work / "report.json").read_text())
+        self.assertEqual(report["critical"], ["P"])
+        self.assertIn("Critical memories changed: P", applied.stdout)
+
+    def test_full_dream(self):
+        plan, spec, notes = full_dream_inputs(self)
+        checked = self.dream("check", plan, "--memoir", spec, "--feedback", notes, "--emit-after")
+        self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+        applied = self.dream("apply", plan, "--memoir", spec, "--feedback", notes)
+        self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+
+        self.assertEqual(set(self.memories()), {"C", "E", "P"})
+        stored = self.memoir_export("orders-db")
+        self.assertEqual([concept["definition"] for concept in stored["concepts"]], [DEFINITION])
+        feedback = [row for row in self.export_rows() if row.get("type") == "feedback"]
+        self.assertEqual(len(feedback), 1)
+        self.assertIn("[source note E]", feedback[0]["context"])
+
+        report = json.loads((self.work / "report.json").read_text())
+        self.assertEqual(report["rehearsal"]["ok"], True)
+        self.assertEqual(report["applied"], [{"n": 1, "op": "rewrite", "ids": ["B", "A"]}])
+        self.assertEqual(sorted(entry["id"] for entry in report["covered"]), ["B", "D"])
+        self.assertEqual(report["cover"], {"ran": True, "reason": ""})
+        self.assertEqual([(m["name"], m["mode"]) for m in report["memoirs"]], [("orders-db", "created")])
+        self.assertEqual(report["feedback"]["recorded"], 1)
+        self.assertEqual({check["result"] for check in report["verify"]}, {"PASS", "INFO"})
+        self.assertEqual(report["counts"]["forgotten"], 3)
+        self.assertTrue(Path(report["backup"]).is_file())
+        self.assertEqual(json.loads(self.history_path().read_text())["backup"], report["backup"])
+        self.assertEqual(self.dream("verify").returncode, 0)
+
+    def test_promote_and_memoir_spec_for_the_same_memoir(self):
+        self.seed(record("D", "t", ORDERS_POOL))
+        self.enable_memoir_search()
+        self.assertEqual(self.dream("read", "t").returncode, 0)
+        plan = self.plan({"op": "promote", "memoir": "orders-db", "concept": "retention",
+                          "definition": "Order rows are kept for seven years.", "labels": "type:decision",
+                          "reason": "settled decision"})
+        spec = self.write_json("memoir-orders.json", {
+            "memoir": "orders-db", "description": "How the orders service stores its data",
+            "sources": ["B", "D"],
+            "concepts": [{"name": "overview", "definition": DEFINITION,
+                          "labels": ["type:decision", "src:B", "src:D"], "covers": ["B", "D"], "links": []}],
+        })
+        applied = self.dream("apply", plan, "--memoir", spec)
+        self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+        names = {concept["name"] for concept in self.memoir_export("orders-db")["concepts"]}
+        self.assertEqual(names, {"overview", "retention"})
 
 
 if __name__ == "__main__":
