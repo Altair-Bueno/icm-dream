@@ -117,6 +117,63 @@ class ReadTest(DreamCase):
         self.assertEqual(self.state()["not_secret"], ["S", "X"])
         self.assertIn("--not-secret X was not read", result["warnings"])
 
+    def test_not_secret_ruling_lasts_while_the_kind_is_the_same(self):
+        self.seed(record("S", "t", "Default password: none, the kiosk opens without login"))
+        self.read("t", "--not-secret", "S")
+        self.assertEqual(self.read("t")["withheld"], [])
+        self.assertEqual(self.state()["not_secret"], ["S"])
+        self.assertIn("not withheld", self.dream("flag", "S").stdout)
+        self.icm("update", "S", "--content=-----BEGIN RSA PRIVATE KEY----- abc", "--no-embeddings")
+        self.assertEqual([item["kind"] for item in self.read("t")["withheld"]], ["private-key"])
+
+    def test_ruling_command_records_without_printing_the_text(self):
+        self.seed(record("S", "t", "Default password: none, the kiosk opens without login"))
+        ruled = self.dream_raw("ruling", "--not-secret", "S,A")
+        self.assertEqual(ruled.returncode, 0, ruled.stderr)
+        self.assertNotIn("kiosk", ruled.stdout)
+        self.assertEqual(json.loads(self.history_path().read_text())["not_secret"], {"S": {"kind": "password"}})
+        self.assertEqual(self.read("t")["withheld"], [])
+        self.assertEqual(self.dream_raw("ruling", "--not-secret", "Z").returncode, 1)
+
+    def test_flag_withholds_for_the_rest_of_the_run(self):
+        self.read("t")
+        self.assertEqual(self.dream("flag", "Z").returncode, 1)
+        flagged = self.dream("flag", "A")
+        self.assertEqual(flagged.returncode, 0, flagged.stderr)
+        self.assertNotIn("Postgres", flagged.stdout)
+        shown = self.dream("show", "A")
+        self.assertEqual(shown.returncode, 1)
+        self.assertNotIn("Postgres", shown.stderr)
+        self.read("t")
+        self.assertEqual(self.dream("show", "A").returncode, 0)
+
+    def test_ids_read_only_those_and_keep_the_history(self):
+        self.write_history(last_export_at="2026-11-15T00:00:00Z", applied={"C": "x"},
+                           not_secret={"C": {"kind": "token"}})
+        result = self.read("--ids", "A,P")
+        self.assertEqual([(group["name"], group["count"]) for group in result["groups"]], [("answers", 2)])
+        self.assertEqual(set(self.state()["memories"]), {"A", "P"})
+        self.assertFalse(result["incremental"])
+        run = core.load_run(self.work)
+        self.assertTrue(run.partial)
+        history.record(run, ["A"], db=str(self.db))
+        saved = json.loads(self.history_path().read_text())
+        self.assertEqual(saved["last_export_at"], "2026-11-15T00:00:00Z")
+        self.assertEqual(set(saved["applied"]), {"A", "C"})
+        self.assertEqual(saved["not_secret"], {"C": {"kind": "token"}})
+        self.assertEqual(self.dream("read", "--ids", "Z").returncode, 1)
+        self.assertEqual(self.dream("read", "t", "--ids", "A").returncode, 1)
+
+    def test_workflow_args_are_ready_to_pass_on(self):
+        result = self.read()
+        args = result["workflow_args"]
+        self.assertEqual(args, json.loads((self.work / "workflow-args.json").read_text()))
+        self.assertEqual(args["script"], str(SCRIPT.resolve()))
+        self.assertEqual([group["files"] for group in args["groups"]], [group["files"] for group in result["groups"]])
+        self.assertEqual(args["groups"][0]["sources"], [])
+        groups = json.loads((self.work / "groups.json").read_text())
+        self.assertEqual(sorted(sum(groups.values(), [])), ["A", "B", "C", "P"])
+
     def test_review_hold_critical_and_protect_are_stored(self):
         self.read("t", "--review", "--hold-critical", "--protect", "A,B", "--protect", "C")
         run = core.load_run(self.work)
@@ -138,14 +195,16 @@ class ReadTest(DreamCase):
         self.icm("memoir", "add-concept", "-m", "stack", "-n", "cache", "-d", "Redis", "-l", "type:decision")
         self.icm("memoir", "link", "-m", "stack", "--from", "cache", "--to", "overview", "-r", "part-of")
         result = self.read("t")
-        self.assertEqual(result["memoirs"], [{"name": "stack", "file": "memoirs/stack.json", "concepts": 2, "links": 1}])
+        self.assertEqual(result["memoirs"], 1)
+        details = json.loads((self.work / "read.json").read_text())
+        self.assertEqual(details["memoirs"], [{"name": "stack", "file": "memoirs/stack.json", "concepts": 2, "links": 1}])
         exported = json.loads((self.work / "memoirs/stack.json").read_text())
         self.assertEqual({concept["name"] for concept in exported["concepts"]}, {"overview", "cache"})
         self.assertEqual(core.load_run(self.work).memoir_path("stack"), self.work.resolve() / "memoirs/stack.json")
 
     def test_no_memoirs_gives_an_empty_folder(self):
         result = self.read("t")
-        self.assertEqual(result["memoirs"], [])
+        self.assertEqual(result["memoirs"], 0)
         self.assertEqual(self.state()["memoirs"], {})
 
     def test_doctor_detects_memoir_search_and_records_it(self):
@@ -175,7 +234,7 @@ class ReadTest(DreamCase):
         self.assertEqual([item["path"] for item in report["backups"]], [str(backup)])
 
     def test_state_set_records_history_from_report(self):
-        self.read("t")
+        self.read("t", "preferences")
         self.icm("update", "B", "--content=Uses PostgreSQL 18", "--no-embeddings")
         (self.work / "report.json").write_text(json.dumps({
             "backup": "/x/icm.db.pre-dream-1",

@@ -1,7 +1,7 @@
 import json
 import os
 from pathlib import Path
-from typing import Iterable, List, Optional
+from typing import Dict, Iterable, List, Optional
 
 from .core import DreamError, Run, list_memories, load_json, now_iso, parse_time, save_json, time_key
 
@@ -31,8 +31,10 @@ def save_history(database, data: dict) -> Path:
 
 
 def summary(data: dict) -> dict:
-    result = {key: value for key, value in data.items() if key != "applied"}
+    result = {key: value for key, value in data.items() if key not in ("applied", "not_secret")}
     result["applied_ids"] = len(data.get("applied") or {})
+    if data.get("not_secret"):
+        result["not_secret_ids"] = sorted(data["not_secret"])
     return result
 
 
@@ -58,6 +60,23 @@ def is_focus(memory: dict, since: Optional[str], applied: Optional[dict] = None)
     return (applied or {}).get(memory.get("id")) != memory.get("updated_at")
 
 
+def not_secret_rulings(data: dict) -> Dict[str, str]:
+    rulings = data.get("not_secret")
+    if not isinstance(rulings, dict):
+        return {}
+    return {memory_id: info["kind"] for memory_id, info in rulings.items()
+            if isinstance(info, dict) and isinstance(info.get("kind"), str)}
+
+
+def rule_not_secret(database, kinds: Dict[str, str]) -> None:
+    if not kinds:
+        return
+    data = load_history(database)
+    rulings = {**not_secret_rulings(data), **kinds}
+    data["not_secret"] = {memory_id: {"kind": kind} for memory_id, kind in sorted(rulings.items())}
+    save_history(database, data)
+
+
 def record(run: Run, updated_ids: Iterable[str], backup: Optional[str] = None, db: Optional[str] = None) -> dict:
     database = db or run.database
     current = {memory["id"]: memory for memory in list_memories("--all", db=database)}
@@ -67,8 +86,12 @@ def record(run: Run, updated_ids: Iterable[str], backup: Optional[str] = None, d
         for memory_id in dict.fromkeys(updated_ids)
         if memory_id in current
     }
+    last_export_at = run.exported_at
+    if run.partial:
+        last_export_at = previous.get("last_export_at")
+        applied = {**(previous.get("applied") or {}), **applied}
     data = {
-        "last_export_at": run.exported_at,
+        "last_export_at": last_export_at,
         "finished_at": now_iso(),
         "backup": str(backup) if backup else None,
         "notes_now": len(current),
@@ -77,6 +100,8 @@ def record(run: Run, updated_ids: Iterable[str], backup: Optional[str] = None, d
     search = run.memoir_search or previous.get("memoir_search")
     if search:
         data["memoir_search"] = search
+    if previous.get("not_secret"):
+        data["not_secret"] = previous["not_secret"]
     save_history(database, data)
     return summary({"version": HISTORY_VERSION, **data})
 

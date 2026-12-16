@@ -61,10 +61,11 @@ Never use a withheld memory (shown as a stub) as a source.
 ## Validate
 
 ```bash
-python3 <script> check --dir <dir> <plans>... --feedback <dir>/feedback-<group>.json
+python3 <script> accept --dir <dir> --feedback <dir>/feedback-<group>.json
 ```
 
-Fix every error it reports and run it again until it is clean. Each memory
+This checks the file and registers it. Only accepted files are recorded. Fix
+every error it reports and run it again until it succeeds. Each memory
 yields at most one record. A side whose words do not occur in the memory at
 all is an error, and a warning that few of them do means the record says more
 than the memory does: rewrite it closer to the source or reject it.

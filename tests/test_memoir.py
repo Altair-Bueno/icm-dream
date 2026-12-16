@@ -107,7 +107,14 @@ class MemoirSpecTest(MemoirCase):
         self.assertEqual(len(sized(int(len(FILLER) * 0.29))["concepts"][0]["definition"]),
                          int(len(FILLER) * 0.29))
         self.assertEqual(self.check(sized(int(len(FILLER) * 0.29)))["errors"], [])
-        self.assert_error(self.check(sized(int(len(FILLER) * 0.31) + 1)), "over 30%")
+        self.assert_error(self.check(sized(int(len(FILLER) * 0.31) + 1)), "allowed (30% of the sources")
+
+    def test_a_covered_note_lends_its_whole_length_to_the_cap(self):
+        text = (FILLER[:int(len(FILLER) * 0.8)] + " tools/release.sh").strip()
+        plain = spec(concept("overview", text, "N6", links=()), sources=("N6",))
+        self.assert_error(self.check(plain), "merge or cut concepts")
+        covering = spec(concept("overview", text, "N6", covers=("N6",), links=()), sources=("N6",))
+        self.assertEqual(self.check(covering)["errors"], [])
 
     def test_unchanged_stored_definitions_do_not_count_against_the_cap(self):
         first = self.full_spec()
@@ -148,7 +155,22 @@ class MemoirSpecTest(MemoirCase):
                       concept("b", "Concept b." + PAD, "N2"))
         self.assert_error(self.check(second), "link closes a cycle: a -related-to-> b")
 
-    def test_stored_link_out_of_overview_requires_rebuild(self):
+    def test_update_may_name_only_what_changes(self):
+        first = spec(overview(), concept("a", "Concept a." + PAD, "N1"), concept("b", "Concept b." + PAD, "N2"))
+        memoir.apply_spec(first, self.run_state(), str(self.db), self.keep)
+        fix = spec({"name": "b", "definition": "Concept b, corrected." + PAD}, sources=("N2",))
+        new = spec(concept("c", "Concept c." + PAD, "N3"), sources=("N3", "N6"))
+        self.assertEqual(self.check(fix, new)["errors"], [])
+        for update in (fix, new):
+            result = memoir.apply_spec(update, self.run_state(), str(self.db), self.keep)
+            self.assertEqual(result["mode"], "updated")
+        stored = {c["name"]: c["definition"] for c in self.memoir_export("release")["concepts"]}
+        self.assertEqual(set(stored), {"overview", "a", "b", "c"})
+        self.assertTrue(stored["b"].startswith("Concept b, corrected."))
+        self.assert_error(self.check(fix, fix), "concept b is in more than one spec")
+        self.assert_error(self.check(fix, {**new, "rebuild": True}), "more than one spec")
+
+    def test_stored_link_out_of_overview_goes_with_a_rebuild(self):
         self.icm("memoir", "create", "--name=release", "--description=How releases are made")
         self.icm("memoir", "add-concept", "--memoir=release", "--name=overview",
                  "--definition=Old overview", "--labels=type:x,src:N6")
@@ -157,8 +179,7 @@ class MemoirSpecTest(MemoirCase):
         self.icm("memoir", "link", "--memoir=release", "--from=overview", "--to=release-flow",
                  "--relation=related-to")
         result = self.check(self.full_spec())
-        self.assertEqual(result["rebuild_required"], ["release"])
-        self.assert_error(result, "\"rebuild\": true")
+        self.assert_error(result, "closes a cycle")
         with self.assertRaises(DreamError):
             memoir.apply_spec(self.full_spec(), self.run_state(), str(self.db), self.keep)
 
@@ -169,14 +190,15 @@ class MemoirSpecTest(MemoirCase):
         self.assertEqual(len(kept), 1)
         self.assertIn("Old flow", kept[0].read_text())
 
-    def test_stale_stored_concept_requires_rebuild(self):
+    def test_only_a_rebuild_drops_a_stored_concept(self):
         first = spec(overview(), concept("a", "Concept a." + PAD, "N1"), concept("b", "Concept b." + PAD, "N2"))
         memoir.apply_spec(first, self.run_state(), str(self.db), self.keep)
         smaller = spec(overview(), concept("a", "Concept a." + PAD, "N1"))
-        result = self.check(smaller)
-        self.assert_error(result, "stored concepts missing from the spec: b")
-        smaller["rebuild"] = True
         self.assertEqual(self.check(smaller)["errors"], [])
+        smaller["rebuild"] = True
+        result = self.check(smaller)
+        self.assertEqual(result["errors"], [])
+        self.assertTrue(any("deletes these stored concepts: b" in text for text in result["warnings"]), result)
         memoir.apply_spec(smaller, self.run_state(), str(self.db), self.keep)
         self.assertEqual({c["name"] for c in self.memoir_export("release")["concepts"]}, {"overview", "a"})
 

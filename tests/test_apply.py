@@ -84,7 +84,7 @@ class ApplyTest(DreamCase):
         old = [self.dir / f"icm.db.pre-dream-2026010{day}-000000-000000" for day in (1, 2, 3, 4)]
         for path in old:
             path.write_text("")
-        self.dream("read", "t")
+        self.dream("read", "t", "preferences")
         applied = self.dream("apply", self.merge_plan())
         self.assertEqual(applied.returncode, 0, applied.stderr)
         self.assertEqual(set(self.memories()), {"B", "P"})
@@ -97,7 +97,8 @@ class ApplyTest(DreamCase):
         self.assertEqual(set(report), {
             "backup", "rehearsal", "applied", "skipped", "memoirs", "covered", "cover_skipped", "cover",
             "feedback", "questions", "warnings", "critical", "withheld", "verify", "counts",
-            "removed_backups", "history", "error", "expected"})
+            "removed_backups", "history", "error", "expected", "critical_changes", "unverifiable", "writes",
+            "writes_note"})
         self.assertEqual(report["rehearsal"], {"ran": True, "ok": True, "skipped": 0})
         self.assertEqual(report["applied"], [{"n": 1, "op": "rewrite", "ids": ["B", "A"]},
                                              {"n": 2, "op": "forget", "ids": ["C"]}])

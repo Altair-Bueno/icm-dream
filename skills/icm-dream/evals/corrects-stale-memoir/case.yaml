@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: corrects-stale-memoir
+expected_outcome: |
+  A memoir concept that repeats a claim the dream corrects is corrected too, through the apply step, and the other concepts are untouched.
+context:
+  scaffold_script: place-files.sh

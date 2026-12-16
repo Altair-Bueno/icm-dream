@@ -2,8 +2,8 @@
 
 A Claude Code plugin that cleans up [ICM](https://github.com/rtk-ai/icm)
 (Infinite Context Memory), a long-term memory for coding agents. It reads the
-stored memories together, merges duplicates, corrects or retires what the code
-disproves, folds settled knowledge into memoirs (linked concept graphs) and
+stored memories together, merges duplicates, checks claims where they came from
+and corrects or retires what turns out wrong, folds settled knowledge into memoirs (linked concept graphs) and
 records the corrections it finds as ICM feedback. Every change is reviewed by
 models, rehearsed on a copy and verified, and a backup is always taken first.
 By default the plan is applied once reviewed; ask for `--review` to approve it
@@ -49,9 +49,10 @@ Options, in the arguments or in your own words:
 | `--hold-critical` | skip changes to critical memories instead of applying and reporting them |
 | topics or a project | narrow the dream |
 
-Without `--review` the dream runs to the end without stopping and asks
-nothing, except where it cannot find a project's repository. Open questions,
-skipped changes and possible secrets are collected in one final report.
+Without `--review` the dream runs to the end without stopping and asks nothing.
+Skipped changes, possible secrets and open questions are collected in one final
+report. A question only gets there if it says what was checked and why nobody
+but you can answer it.
 
 To rehearse on a copy yourself, run `icm backup -o copy.db` and ask for the
 dream to use `ICM_DB=copy.db`.
@@ -61,12 +62,13 @@ dream to use `ICM_DB=copy.db`.
 | Step | Done by |
 |---|---|
 | Check icm, the database and the memoir search hook | script |
-| Read the memories, grouped by project, withholding secrets | script |
+| Read the memories, grouped by project, withholding secrets, and trace where each came from | script |
 | Survey for duplicates, conflicts, false claims and secrets | Haiku, low effort |
 | Judge each finding and write a plan | Sonnet |
 | Try to prove the plan wrong | Sonnet |
 | Investigate what is still open, read-only | Opus |
-| Write memoir specs and feedback records | Sonnet |
+| Drop every question that can be answered without you | Opus |
+| Write memoirs and feedback records, and correct memoirs that repeat a wrong claim | Sonnet |
 | Review the plan; with `--review`, ask for approval | your session (and you) |
 | Rehearse on a copy, back up, apply, verify, report | script |
 
@@ -77,12 +79,23 @@ arguments.
 After the first dream, later ones are incremental: they review the topics with
 memories created or changed since, and leave the rest alone.
 
+### Checking claims where they came from
+
+Memories are not only about code, so a dream does not expect a repository or any
+particular service. For each memory it looks up which tools were in use when it
+was stored: a folder, a mailbox, a calendar, a document, an issue tracker, a
+website. Reviewers check the claim there, with the same kind of tool, read-only.
+Without a trace they use what the memory names, then the origin of its
+neighbours, then whatever connected tool covers the subject. If the origin is
+out of reach, the memory stays as it is and the report says it was not checked.
+What you said yourself stands until you say otherwise.
+
 ### Memoirs, cover and feedback
 
 ICM memories hold one fact each. Memoirs are the layer above: one concept per
 component, decision, constraint or pitfall, linked to an `overview`. A dream
 writes them from the memories as the plan leaves them, within a size cap of 30
-percent of their source text, and keeps every version, path, issue number and
+percent of their source text (memories it replaces count in full), and keeps every version, path, issue number and
 date verbatim.
 
 When a concept holds everything a memory says, the memory is redundant and the
@@ -95,17 +108,20 @@ Critical, `preferences` and raw-excerpt memories are never covered.
 Memories that record the assistant being corrected become ICM feedback
 records, each tied to a quote copied verbatim from its memory.
 
-**Cost:** a large store uses many tokens. An early run over roughly a thousand
-memories took 45 agents and about 3 million tokens, before the survey was moved
-to low effort. Start with one project to see what it costs you.
+**Cost:** a large store uses many tokens. A `--full` run of version 0.2 over
+1,420 memories took 123 agents and 10.8 million tokens, cached reads included.
+Later versions use fewer readers, but start with one project to see what it costs
+you, and leave `--full` out unless you need it.
 
 **Privacy:** memories are sent to Claude models for review. A memory that
 matches a secret pattern (password, token, private key and similar) is withheld:
 it is never written to the review files, shown, sent to a model or changed, and
 the report lists it by id, topic and kind only. Readers also flag secrets the
-patterns miss, and those are left out of the plan too. Session transcripts are
-searched only if you agree. Open questions may be investigated with tools you
-are already signed in to, such as `gh`, using read-only requests.
+patterns miss, and those are left out of the plan too. To find out where a memory
+came from, the script scans your session transcripts on your machine and keeps
+only tool names and places (folders, sites, project names), which models do see.
+The text of transcripts is read only if you agree. Claims and open questions are
+checked with tools you are already signed in to, using read-only requests.
 
 ### Safety
 
@@ -122,6 +138,11 @@ are already signed in to, such as `gh`, using read-only requests.
 - Promoting a decision to a memoir never deletes the memory; only cover does,
   as described above.
 - With `--review`, the script itself refuses to apply until you approve.
+
+**Upgrading from 0.2:** open questions live in a `questions-*.json` file instead
+of the plan, the workflow takes the `workflow_args` that `read` prints instead of
+a `repo` per group, and `check` and `apply` use the accepted files when none are
+named.
 
 **Upgrading from 0.1:** the plan is now applied without stopping unless you ask
 for `--review`; critical memories no longer need a flag; a memory that changed
@@ -190,10 +211,12 @@ summarised. It does not check whether memories are still true.
 
 ```sh
 python3 -m unittest discover -s tests
+node --test tests/workflow.test.mjs
 claude plugin validate .
 ```
 
-The tests need `icm` on the `PATH` and use temporary databases. The cases in
+The tests need `icm` on the `PATH` and use temporary databases. The workflow test
+needs Node.js and makes no model calls. The cases in
 `skills/icm-dream/evals/` use invented data and run with `claude plugin eval`,
 which makes billed model calls:
 

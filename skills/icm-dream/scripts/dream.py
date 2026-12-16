@@ -8,7 +8,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from dreamlib.core import DreamError
 
-MODULES = ("readcmd", "plan", "apply", "cover")
+MODULES = ("readcmd", "sources", "similar", "plan", "apply", "report", "cover", "sweep")
 
 
 def load_modules():

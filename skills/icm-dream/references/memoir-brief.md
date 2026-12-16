@@ -20,7 +20,7 @@ that kind, write no spec; that is a fine outcome.
 
 ## Inputs
 
-- `after-*.md`, written by `dream.py check --dir <dir> <plans> --emit-after`:
+- `after-*.md`, written by `dream.py check --dir <dir> --emit-after`:
   the memories as they will be once the plans are applied. Write from these,
   not from `memories-*.md`, so the memoir describes the cleaned notes and not
   what a plan corrects or drops. Withheld memories appear as stubs: never ask
@@ -68,11 +68,12 @@ memoir in `memoirs/` uses `source` and `target`: do not copy that shape.
   commands and dates that carry meaning. Keep every never, always or
   prohibited rule, with who stated it and when. Keep the degree of
   certainty: planned, suspected, decided and done are different claims.
-- **Size cap:** all definitions you add or change together stay
-  within 30 percent of the characters of the memories in `sources`.
-  Count both before you write, choose how many concepts fit, and write the
-  file once instead of trimming it with many small edits. Fewer, denser
-  concepts beat many thin ones.
+- **Size cap:** the characters you add stay within 30 percent of the
+  memories in `sources`, except that a memory listed in `covers` counts in
+  full, because it goes away. For a stored concept only the growth counts.
+  Count before you write, choose how many concepts fit, and write the file
+  once instead of trimming it with many small edits. Fewer, denser concepts
+  beat many thin ones.
 - **No ephemeral status** (in progress, uncommitted, this session)
   unless it is the only record of a decision. History belongs only where it
   explains the current design: label it `status:historical` and link it
@@ -91,33 +92,37 @@ memoir in `memoirs/` uses `source` and `target`: do not copy that shape.
   forgets them, so list a memory only when nothing of it would be lost. A
   covered id also needs a `src:` label on the same concept and must be in
   `sources`. Never cover a `critical` memory, one in a `preferences` topic,
-  or one with a raw excerpt: `apply` skips those anyway.
+  or one with a raw excerpt: `apply` skips those anyway. Covering is what
+  keeps the store small, so when a concept restates nearly all of a short
+  memory, carry over the last few facts and cover it.
 
 ## Updating a stored memoir
 
-- Keep concept names that still fit, so the update refines them, and add
-  new ones. Do not repeat stored links, and add none that closes a cycle
-  with them.
-- Refining changes only a stored concept's definition, never its labels. If
-  it needs a new `src:` label (for example to cover a new memory), add a new
-  concept or rebuild.
-- A stored concept whose `src:` memories no longer exist holds memories an
-  earlier dream forgot on purpose. It is the only copy: carry it into the
-  spec with its definition and labels unchanged, unless the memories you
-  were given contradict it.
-- ICM cannot delete a single concept. If a stored concept is now wrong, or
-  the stored memoir links out of `overview`, set `"rebuild": true` and
-  write the whole memoir: every concept you keep, the carried ones included.
-  `apply` exports the old memoir first, then deletes and recreates it.
+- An update names only the concepts it adds or changes. Every other stored
+  concept stays as it is: do not copy it into the spec, `overview` included.
+  New concepts may link to stored ones.
+- To correct a stored concept, give its name, its full corrected definition
+  and nothing else: refining never changes labels or links. Keep whatever is
+  still right word for word. Its `src:` memories may be gone, which makes it
+  the only copy of what they said.
+- If a concept needs a new `src:` label, for example to cover a memory, add a
+  new concept instead.
+- Do not repeat stored links, and add none that closes a cycle with them.
+- Two specs may update the same memoir if they name different concepts.
+- ICM cannot delete a single concept. If one is wrong as a whole, correct its
+  definition to say what replaced it. Use `"rebuild": true` only when the
+  structure itself has to change: the spec then has to hold the whole memoir,
+  and whatever it leaves out is deleted. `apply` exports the old one first.
 
 ## Validate
 
 ```bash
-python3 <script> check --dir <dir> <plans>... --memoir <dir>/memoir-<group>-<n>.json
+python3 <script> accept --dir <dir> --memoir <dir>/memoir-<group>-<n>.json
 ```
 
-Fix every error it reports, including a rebuild it requires, and run it again
-until it is clean. Read the warnings too: a definition outside the usual
+This checks the spec and registers it. Only accepted specs are stored, and a
+spec edited afterwards has to be accepted again. Fix every error it reports and
+run it again until it succeeds. Read the warnings too: a definition outside the usual
 length, or a `src:` label that matches no source. Check `covers` yourself:
 cover runs after the memoir is stored and skips any covered memory with a
 token (version, path, flag, number, date, id) missing from the definition, so
