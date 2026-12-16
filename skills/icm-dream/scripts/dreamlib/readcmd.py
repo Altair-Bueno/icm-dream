@@ -5,8 +5,9 @@ import sys
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from . import history
+from . import history, sources
 from .core import (
+    FLAGGED_FILE,
     FILE_CHARS,
     MEMOIR_DIR,
     REPORT_FILE,
@@ -25,21 +26,52 @@ from .core import (
     positive,
     render,
     requested_groups,
+    save_json,
     unique_name,
 )
 from .patterns import secret_kind
 
 TESTED_ICM = "0.11."
+ANSWERS = "answers"
+READ_FILE = "read.json"
+WORKFLOW_FILE = "workflow-args.json"
+SCRIPT = Path(__file__).resolve().parents[1] / "dream.py"
 
 
 def flatten(lists) -> List[str]:
     return list(dict.fromkeys(item for chunk in (lists or ()) for item in chunk))
 
 
-def withheld_kind(memory: dict, not_secret) -> Optional[str]:
+def matched_kind(memory: dict) -> Optional[str]:
+    return secret_kind(memory.get("summary")) or secret_kind(memory.get("raw_excerpt"))
+
+
+def withheld_kind(memory: dict, not_secret, rulings: Optional[Dict[str, str]] = None) -> Optional[str]:
     if memory["id"] in not_secret:
         return None
-    return secret_kind(memory.get("summary")) or secret_kind(memory.get("raw_excerpt"))
+    kind = matched_kind(memory)
+    return None if kind and (rulings or {}).get(memory["id"]) == kind else kind
+
+
+def print_compact(result: dict) -> None:
+    lines = []
+    for key, value in result.items():
+        if isinstance(value, list) and value:
+            rows = ",\n".join("    " + json.dumps(item, ensure_ascii=False) for item in value)
+            lines.append(f"  {json.dumps(key)}: [\n{rows}\n  ]")
+        else:
+            lines.append(f"  {json.dumps(key)}: {json.dumps(value, ensure_ascii=False)}")
+    print("{\n" + ",\n".join(lines) + "\n}")
+
+
+def pick(by_topic: Dict[str, list], ids: List[str]) -> Dict[str, list]:
+    wanted = set(ids)
+    chosen = {topic: [memory for memory in memories if memory["id"] in wanted]
+              for topic, memories in by_topic.items()}
+    missing = wanted - {memory["id"] for memories in chosen.values() for memory in memories}
+    if missing:
+        raise DreamError("not in the database: " + ", ".join(sorted(missing)))
+    return {topic: memories for topic, memories in chosen.items() if memories}
 
 
 def state_entry(memory: dict, focus: bool, kind: Optional[str]) -> dict:
@@ -105,29 +137,43 @@ def export_memoirs(directory: Path, db: str) -> Dict[str, dict]:
 
 
 def read(args):
+    only = flatten(args.ids)
+    if only and (args.topics or args.since or args.full):
+        raise DreamError("--ids reads exactly those memories; do not combine it with topics, --since or --full")
     directory = Path(args.dir)
     directory.mkdir(parents=True, exist_ok=True)
     directory = directory.resolve()
+    (directory / FLAGGED_FILE).unlink(missing_ok=True)
+    (directory / sources.FOUND_FILE).unlink(missing_ok=True)
     for old in directory.glob("memories-*.md"):
         old.unlink()
     database = str(database_path())
     exported_at = now_iso()
     past = history.load_history(database)
-    since = history.focus_since(past, args.since, args.full)
+    since = None if only else history.focus_since(past, args.since, args.full)
+    rulings = history.not_secret_rulings(past)
     applied = past.get("applied") or {}
     not_secret = set(flatten(args.not_secret))
     protect = flatten(args.protect)
     by_topic: Dict[str, list] = {}
-    for memory in list_memories("--all", db=database):
+    everything = list_memories("--all", db=database)
+    for memory in everything:
         by_topic.setdefault(memory["topic"], []).append(memory)
+    if only:
+        by_topic = pick(by_topic, only)
+    matched = {memory["id"]: matched_kind(memory) for memory in everything if memory["id"] in not_secret}
     counts = {topic: len(memories) for topic, memories in by_topic.items()}
     state: Dict[str, dict] = {}
     withheld: Dict[str, dict] = {}
     groups = []
     seen_topics = set()
+    ruled = set()
     written = 0
-    for project, topics in requested_groups(args.topics, counts, args.min_group):
+    members: Dict[str, List[str]] = {}
+    chosen = [(ANSWERS, sorted(by_topic))] if only else requested_groups(args.topics, counts, args.min_group)
+    for project, topics in chosen:
         files = [""]
+        ids = []
         topic_counts = {}
         focus_count = 0
         for topic in topics:
@@ -140,11 +186,14 @@ def read(args):
                 continue
             topic_counts[topic] = len(memories)
             for memory, focus in zip(memories, flags):
-                kind = withheld_kind(memory, not_secret)
+                kind = withheld_kind(memory, not_secret, rulings)
                 entry = state_entry(memory, focus, kind)
                 if kind:
                     withheld[memory["id"]] = {"topic": topic, "kind": kind}
+                elif rulings.get(memory["id"]):
+                    ruled.add(memory["id"])
                 state[memory["id"]] = entry
+                ids.append(memory["id"])
                 focus_count += focus
                 text = render(memory["id"], entry, focus_marker=since is not None) + "\n"
                 if files[-1] and len(files[-1]) + len(text) > FILE_CHARS:
@@ -159,7 +208,8 @@ def read(args):
             path.write_text(text, encoding="utf-8")
             paths.append(str(path))
         name = unique_name(project, {group["name"] for group in groups})
-        groups.append({"name": name, "topics": topic_counts, "characters": sum(map(len, files)),
+        members[name] = ids
+        groups.append({"name": name, "count": len(ids), "topics": topic_counts, "characters": sum(map(len, files)),
                        "focus": focus_count, "files": paths})
     warnings = [f"--protect {memory_id} was not read" for memory_id in protect if memory_id not in state]
     warnings += [f"--not-secret {memory_id} was not read" for memory_id in sorted(not_secret) if memory_id not in state]
@@ -174,14 +224,35 @@ def read(args):
         withheld=withheld,
         memories=state,
         memoirs=export_memoirs(directory, database),
-        not_secret=not_secret,
+        not_secret=not_secret | ruled,
         hold_critical=args.hold_critical,
         memoir_search=detection,
+        partial=bool(only) or bool(set(counts) - seen_topics),
     )
     run.save()
+    history.rule_not_secret(database, {memory_id: kind for memory_id, kind in matched.items() if kind})
+    traced = sources.collect(everything, database)
+    hints = dict(traced)
+    for memory_id, entry in state.items():
+        named = None if memory_id in hints or memory_id in withheld else sources.text_hint(entry.get("summary"))
+        if named:
+            hints[memory_id] = named
+    save_json(directory / sources.SOURCES_FILE,
+              {memory_id: hint for memory_id, hint in hints.items() if memory_id in state})
+    save_json(directory / sources.GROUPS_FILE, members)
+    workflow_args = {
+        "dir": str(directory),
+        "script": str(SCRIPT),
+        "memoirs": True,
+        "feedback": True,
+        "groups": [{"name": group["name"], "files": group["files"],
+                    "sources": sources.summarize(members[group["name"]], hints)} for group in groups],
+    }
+    save_json(directory / WORKFLOW_FILE, workflow_args)
     for warning in warnings:
         print(f"warning: {warning}", file=sys.stderr)
-    print(json.dumps({
+    memoirs = [{"name": name, **info} for name, info in run.memoirs.items()]
+    result = {
         "groups": groups,
         "database": database,
         "since": since,
@@ -189,13 +260,17 @@ def read(args):
         "review": run.review,
         "hold_critical": run.hold_critical,
         "notes": len(state),
+        "traced": sum(memory_id in traced for memory_id in state),
         "focus": len(run.focus_ids()) if since is not None else len(state),
         "withheld": [{"id": memory_id, **info} for memory_id, info in withheld.items()],
         "protect": sorted(run.protect),
-        "memoirs": [{"name": name, **info} for name, info in run.memoirs.items()],
+        "memoirs": len(memoirs),
         "cover": "enabled" if run.cover_allowed() else "disabled: no memoir search hook or CLAUDE.md line found",
         "warnings": warnings,
-    }, indent=2, ensure_ascii=False))
+        "workflow_args": workflow_args,
+    }
+    save_json(directory / READ_FILE, {**result, "memoirs": memoirs})
+    print_compact(result)
 
 
 def show(args):
@@ -209,7 +284,37 @@ def show(args):
             "withheld, never shown: "
             + ", ".join(f"{memory_id} ({run.withheld[memory_id].get('kind')})" for memory_id in hidden)
         )
-    print("\n".join(render(memory_id, run.memories[memory_id]) for memory_id in args.ids))
+    hints = sources.hints(args.dir)
+    print("\n".join(render(memory_id, run.memories[memory_id], source=hints.get(memory_id, "unknown"))
+                    for memory_id in args.ids))
+
+
+def flag(args):
+    run = load_run(args.dir)
+    unknown = [memory_id for memory_id in args.ids if memory_id not in run.memories]
+    if unknown:
+        raise DreamError("never read: " + ", ".join(unknown))
+    ruled = [memory_id for memory_id in args.ids if memory_id in run.not_secret]
+    flagged = [memory_id for memory_id in args.ids if memory_id not in run.not_secret]
+    if flagged:
+        with (Path(args.dir) / FLAGGED_FILE).open("a", encoding="utf-8") as handle:
+            handle.write("".join(f"{memory_id}\n" for memory_id in flagged))
+        print("withheld from now on: " + ", ".join(flagged))
+    if ruled:
+        print("not withheld, the user ruled they hold no secret: " + ", ".join(ruled))
+
+
+def ruling(args):
+    database = str(database_path())
+    ids = flatten(args.not_secret)
+    found = {memory["id"]: memory for memory in list_memories("--all", db=database) if memory["id"] in ids}
+    missing = [memory_id for memory_id in ids if memory_id not in found]
+    if missing:
+        raise DreamError("not in the database: " + ", ".join(missing))
+    kinds = {memory_id: matched_kind(found[memory_id]) for memory_id in ids}
+    history.rule_not_secret(database, {memory_id: kind for memory_id, kind in kinds.items() if kind})
+    for memory_id, kind in kinds.items():
+        print(f"{memory_id}: {f'not a secret ({kind}), remembered' if kind else 'matches no secret pattern'}")
 
 
 def icm_version() -> Optional[str]:
@@ -323,6 +428,8 @@ def register(commands):
                         help="ids the secret check flagged wrongly")
     reader.add_argument("--protect", type=id_list, action="append", default=[], metavar="ID,...",
                         help="ids no action may touch")
+    reader.add_argument("--ids", type=id_list, action="append", default=[], metavar="ID,...",
+                        help="read only these memories, for example to apply the user's answers")
     reader.add_argument("--dir", required=True)
     reader.set_defaults(run=read)
 
@@ -330,6 +437,15 @@ def register(commands):
     shower.add_argument("ids", nargs="+")
     shower.add_argument("--dir", required=True)
     shower.set_defaults(run=show)
+
+    flagger = commands.add_parser("flag", help="withhold memories that hold a secret the patterns missed")
+    flagger.add_argument("ids", nargs="+")
+    flagger.add_argument("--dir", required=True)
+    flagger.set_defaults(run=flag)
+
+    ruler = commands.add_parser("ruling", help="remember a user's ruling for every later dream")
+    ruler.add_argument("--not-secret", type=id_list, action="append", required=True, metavar="ID,...")
+    ruler.set_defaults(run=ruling)
 
     doctor_parser = commands.add_parser("doctor", help="check icm, the database, history and the memoir search hook")
     doctor_parser.add_argument("--health", action="store_true", help="include icm health")

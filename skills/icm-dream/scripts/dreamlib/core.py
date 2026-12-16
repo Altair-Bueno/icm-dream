@@ -3,6 +3,7 @@ import json
 import os
 import re
 import subprocess
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -13,6 +14,8 @@ IMPORTANCE_RANK = {"critical": 4, "high": 3, "medium": 2, "low": 1}
 WATCHED = ("topic", "summary", "importance", "updated_at")
 STORED = WATCHED + ("created_at", "weight", "access_count", "raw_excerpt")
 STATE_FILE = "state.json"
+FLAGGED_FILE = "flagged.txt"
+FLAGGED_KIND = "possible secret"
 STATE_VERSION = 2
 REPORT_FILE = "report.json"
 MEMOIR_DIR = "memoirs"
@@ -30,12 +33,25 @@ class DreamError(Exception):
     code = 1
 
 
+_extra_options: List[str] = []
+
+
+@contextmanager
+def icm_options(*options: str):
+    before = len(_extra_options)
+    _extra_options.extend(options)
+    try:
+        yield
+    finally:
+        del _extra_options[before:]
+
+
 def icm(*args: str, db: Optional[str] = None) -> str:
     env = None
     if db is not None:
         env = {**os.environ, "ICM_DB": str(db)}
     try:
-        result = subprocess.run(["icm", *args], capture_output=True, text=True, env=env)
+        result = subprocess.run(["icm", *args, *_extra_options],capture_output=True, text=True, env=env)
     except FileNotFoundError:
         raise DreamError("icm is not on PATH")
     if result.returncode != 0:
@@ -140,6 +156,7 @@ class Run:
     not_secret: set = field(default_factory=set)
     hold_critical: bool = False
     memoir_search: dict = field(default_factory=dict)
+    partial: bool = False
     version: int = STATE_VERSION
 
     @property
@@ -185,6 +202,7 @@ class Run:
             "not_secret": sorted(self.not_secret),
             "withheld": self.withheld,
             "memoir_search": self.memoir_search,
+            "partial": self.partial,
             "memories": self.memories,
             "memoirs": self.memoirs,
         }
@@ -209,15 +227,25 @@ def run_from_json(directory, data: dict) -> Run:
         not_secret=set(data.get("not_secret") or ()),
         hold_critical=bool(data.get("hold_critical", False)),
         memoir_search=dict(data.get("memoir_search") or {}),
+        partial=bool(data.get("partial", False)),
         version=int(data.get("version", 1)),
     )
 
 
 def load_run(dir) -> Run:
-    return run_from_json(dir, load_json(Path(dir) / STATE_FILE))
+    run = run_from_json(dir, load_json(Path(dir) / STATE_FILE))
+    flagged = Path(dir) / FLAGGED_FILE
+    if flagged.is_file():
+        for memory_id in flagged.read_text(encoding="utf-8").split():
+            memory = run.memories.get(memory_id)
+            if memory is None or memory_id in run.withheld:
+                continue
+            run.withheld[memory_id] = {"topic": memory.get("topic"), "kind": FLAGGED_KIND}
+            memory["withheld"] = FLAGGED_KIND
+    return run
 
 
-def render(id, memory, focus_marker: bool = False) -> str:
+def render(id, memory, focus_marker: bool = False, source: Optional[str] = None) -> str:
     updated = memory.get("updated_at") or ""
     created = memory.get("created_at") or ""
     revised = "" if not updated or updated == created else f" revised={updated[:10]}"
@@ -230,6 +258,8 @@ def render(id, memory, focus_marker: bool = False) -> str:
     )
     if memory.get("withheld"):
         return header + f"[withheld: looks like it holds a {memory['withheld']}; not shown, never edit it]\n"
+    if source:
+        header += f"source: {source}\n"
     text = header + f"{memory.get('summary', '')}\n"
     if memory.get("raw_excerpt"):
         text += f"raw excerpt: {memory['raw_excerpt']}\n"

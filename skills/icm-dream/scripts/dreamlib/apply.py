@@ -2,12 +2,17 @@ import hashlib
 import json
 import re
 import shutil
+import sys
 from datetime import datetime
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Tuple
 
 from . import cover, feedback, history, memoir, plan
-from .core import REPORT_FILE, DreamError, icm, list_memories, load_json, load_run, positive, save_json
+from . import report as reporting
+from .core import (
+    REPORT_FILE, DreamError, icm, icm_options, list_memories, load_json, load_run, positive, save_json,
+)
+from .server import Updates
 from .verify import FAIL, print_checks, verify
 
 LOG_FILE = "apply-log.jsonl"
@@ -168,17 +173,14 @@ def entry_for(action, resumed=False) -> dict:
     return entry
 
 
-def apply_action(action, run, db, log: Log, key: str) -> None:
+def apply_action(action, run, db, log: Log, key: str, updates: Updates) -> None:
     op = action["op"]
     if op in ("rewrite", "edit") and not log.is_done(key, "update"):
         if op == "rewrite":
-            options = [f"--content={action['content']}",
-                       f"--importance={plan.effective_importance(action, run)}"]
-            if action.get("keywords", "").strip():
-                options.append(f"--keywords={action['keywords']}")
+            updates.update(action["id"], action["content"], plan.effective_importance(action, run),
+                           action.get("keywords", ""))
         else:
-            options = [f"--content={plan.planned_edit_text(action, run)}"]
-        icm("update", *options, action["id"], db=db)
+            updates.update(action["id"], plan.planned_edit_text(action, run))
         log.write(stage="plan", key=key, n=action["_n"], step="update", status="OK", id=action["id"])
     elif op == "promote" and not log.is_done(key, "promote"):
         memoir.promote_concept(action, db)
@@ -195,16 +197,27 @@ def apply_action(action, run, db, log: Log, key: str) -> None:
 def expected_memoirs(specs: List[dict]) -> Dict[str, dict]:
     expected = {}
     for spec in specs:
-        expected[spec["memoir"]] = {
-            "concepts": {concept["name"]: concept["definition"] for concept in spec["concepts"]},
-            "links": [list(link) for link in memoir.spec_links(spec)],
-        }
+        entry = expected.setdefault(spec["memoir"], {"concepts": {}, "links": []})
+        entry["concepts"].update({concept["name"]: concept["definition"] for concept in spec["concepts"]})
+        entry["links"] += [list(link) for link in memoir.spec_links(spec)]
     return expected
+
+
+def critical_changes(run, actions: List[dict], notes: Dict[str, Optional[str]], covered: List[dict]) -> List[dict]:
+    outcome = {}
+    for action in actions:
+        for memory_id in plan.touched_ids(action):
+            outcome[memory_id] = (notes.get(memory_id), action.get("reason", ""))
+    for entry in covered:
+        outcome[entry["id"]] = (None, f"held by the memoir concept {entry['memoir']}/{entry['concept']}")
+    return [{"id": memory_id, "topic": run.memories[memory_id].get("topic"),
+             "before": run.memories[memory_id].get("summary"), "after": after, "reason": reason}
+            for memory_id, (after, reason) in sorted(outcome.items()) if run.is_critical(memory_id)]
 
 
 def run_stages(run, validated, memoir_specs, feedback_docs, db, log, resume, keys=None,
                resumed: Iterable[dict] = (), allow_cover: bool = True, hold_critical: bool = False,
-               keep_dir=None) -> dict:
+               keep_dir=None, warm: bool = True) -> dict:
     log = log if isinstance(log, Log) else Log(log, resume)
     keys = keys or {}
     resumed = list(resumed)
@@ -226,17 +239,21 @@ def run_stages(run, validated, memoir_specs, feedback_docs, db, log, resume, key
     }
     numbers = {entry["n"] for entry in report["applied"]}
     total = len(validated.run)
-    for index, action in enumerate(validated.run, 1):
-        key = keys.get(action["_n"]) or digest(action)
-        try:
-            apply_action(action, run, db, log, key)
-        except DreamError as error:
-            log.write(stage="plan", key=key, n=action["_n"], status="FAIL", detail=str(error))
-            raise DreamError(f"stopped at action {action['_n']} ({index} of {total}), which may be partly "
-                             f"applied; earlier actions are done: {error}")
-        if action["_n"] not in numbers:
-            numbers.add(action["_n"])
-            report["applied"].append(entry_for(action))
+    pending = sum(action["op"] in ("rewrite", "edit") for action in validated.run)
+    with Updates(db, pending, warm=warm) as updates:
+        for index, action in enumerate(validated.run, 1):
+            key = keys.get(action["_n"]) or digest(action)
+            try:
+                apply_action(action, run, db, log, key, updates)
+            except DreamError as error:
+                log.write(stage="plan", key=key, n=action["_n"], status="FAIL", detail=str(error))
+                raise DreamError(f"stopped at action {action['_n']} ({index} of {total}), which may be partly "
+                                 f"applied; earlier actions are done: {error}")
+            if action["_n"] not in numbers:
+                numbers.add(action["_n"])
+                report["applied"].append(entry_for(action))
+    report["writes"] = updates.writes
+    report["writes_note"] = updates.note
     failed = [check for check in verify(run, report, db) if check["result"] == FAIL]
     if failed:
         raise DreamError("the plan actions did not land as planned: " + describe_failures(failed))
@@ -247,7 +264,7 @@ def run_stages(run, validated, memoir_specs, feedback_docs, db, log, resume, key
         if action["op"] == "promote":
             promoted.setdefault(action["memoir"], set()).add(action["concept"])
     for spec in memoir_specs:
-        key = f"memoir:{spec['memoir']}"
+        key = f"memoir:{spec['memoir']}:{digest(spec)}"
         if log.is_done(key, "apply"):
             report["memoirs"].append({"name": spec["memoir"], "mode": "resumed"})
             continue
@@ -292,6 +309,8 @@ def run_stages(run, validated, memoir_specs, feedback_docs, db, log, resume, key
         for name in ("recorded", "skipped"):
             value = result.get(name, 0)
             report["feedback"][name] += len(value) if isinstance(value, list) else int(value or 0)
+    report["critical_changes"] = critical_changes(run, every.run, notes, report["covered"])
+    report["critical"] = [entry["id"] for entry in report["critical_changes"]]
     return report
 
 
@@ -305,11 +324,12 @@ def rehearse(run, pending, specs, docs, log: Log, keys, resumed, options) -> dic
     keep = directory / REHEARSAL_KEEP
     try:
         copy_database(run.database, copy)
-        validated = validate(pending, run, str(copy), options["hold_critical"])
-        partial = run_stages(run, validated, specs, docs, str(copy), log.dry(), True, keys=keys,
-                             resumed=resumed, allow_cover=options["allow_cover"],
-                             hold_critical=options["hold_critical"], keep_dir=keep)
-        checks = verify(run, partial, str(copy))
+        with icm_options("--no-embeddings"):
+            validated = validate(pending, run, str(copy), options["hold_critical"])
+            partial = run_stages(run, validated, specs, docs, str(copy), log.dry(), True, keys=keys,
+                                 resumed=resumed, allow_cover=options["allow_cover"],
+                                 hold_critical=options["hold_critical"], keep_dir=keep, warm=False)
+            checks = verify(run, partial, str(copy))
         failed = [check for check in checks if check["result"] == FAIL]
         if failed:
             raise DreamError("verify failed on the copy: " + describe_failures(failed))
@@ -366,17 +386,53 @@ def counts(report: dict, skipped: List[dict], after: int) -> dict:
     }
 
 
-def print_summary(report: dict, path: Path) -> None:
-    for entry in report["skipped"]:
-        print(f"skipped [{entry['n']}] {entry['op']} {','.join(entry['ids'])}: {entry['status']} {entry['detail']}")
-    for entry in report["cover_skipped"]:
-        print(f"not covered {entry.get('id')} ({entry.get('memoir')}/{entry.get('concept')}): {entry.get('why')}")
-    if report["critical"]:
-        print("Critical memories changed: " + ", ".join(report["critical"]))
-    for old in report["removed_backups"]:
-        print(f"Removed old backup: {old}")
-    print("Counts: " + ", ".join(f"{name}={value}" for name, value in report["counts"].items()))
-    print(f"Report: {path}")
+def gather_inputs(args, run) -> Dict[str, list]:
+    given = {"plans": args.plans, "memoir": args.memoir, "feedback": args.feedback, "questions": args.questions}
+    if not any(given.values()):
+        return plan.accepted_inputs(run)
+    return given
+
+
+def blank_report(run, asked: dict) -> dict:
+    return {
+        "backup": None, "rehearsal": {"ran": False, "ok": True, "skipped": 0}, "applied": [], "skipped": [],
+        "memoirs": [], "covered": [], "cover_skipped": [], "cover": {},
+        "feedback": {"recorded": 0, "skipped": 0}, "questions": asked["questions"],
+        "unverifiable": asked["unverifiable"], "writes": "", "writes_note": "",
+        "warnings": [], "critical": [], "critical_changes": [],
+        "withheld": [{"id": memory_id, "topic": info.get("topic"), "kind": info.get("kind")}
+                     for memory_id, info in sorted(run.withheld.items())],
+        "verify": [], "counts": {}, "removed_backups": [], "history": None, "error": None,
+        "expected": {"notes": {}, "memoirs": {}, "protected": {}, "before": 0},
+    }
+
+
+def finish_report(run, report: dict) -> int:
+    save_json(Path(run.dir) / REPORT_FILE, report)
+    remember_sources(run)
+    print(reporting.write_report(run, report), end="")
+    return 0
+
+
+def nothing_to_write(run, asked: dict) -> int:
+    report = blank_report(run, asked)
+    total = note_count(run.database)
+    report["expected"]["before"] = total
+    report["counts"] = counts(report, [], total)
+    report["history"] = history.record(run, [], backup=history.load_history(run.database).get("backup"),
+                                       db=run.database)
+    return finish_report(run, report)
+
+
+def remember_sources(run) -> None:
+    try:
+        from . import sources
+    except ImportError:
+        return
+    try:
+        sources.remember(run)
+    except (DreamError, OSError) as error:
+        print(f"warning: the sources of these memories were not remembered: {error}", file=sys.stderr)
 
 
 def earlier_backup(report_path: Path) -> Optional[Path]:
@@ -389,17 +445,18 @@ def earlier_backup(report_path: Path) -> Optional[Path]:
 
 
 def apply(args):
-    if not (args.plans or args.memoir or args.feedback):
-        raise DreamError("give at least one plan, --memoir or --feedback file")
     run = load_run(args.dir)
     db = run.database
-    review_gate(run, args.approve)
+    inputs = gather_inputs(args, run)
     hold_critical = bool(args.hold_critical or run.hold_critical)
     options = {"hold_critical": hold_critical, "allow_cover": not args.no_cover}
-    actions = plan.load_actions(args.plans)
-    questions = plan.load_questions(args.plans)
-    specs = [load_json(path) for path in args.memoir]
-    docs = [load_json(path) for path in args.feedback]
+    actions = plan.load_actions(inputs["plans"])
+    asked = plan.load_questions(inputs["questions"])
+    specs = [load_json(path) for path in inputs["memoir"]]
+    docs = [load_json(path) for path in inputs["feedback"]]
+    if not (actions or specs or docs):
+        return nothing_to_write(run, asked)
+    review_gate(run, args.approve)
     check_inputs(specs, docs, run)
     log = Log(Path(args.log) if args.log else Path(run.dir) / LOG_FILE, args.resume)
     pending, resumed, keys = split_resumed(actions, log)
@@ -415,16 +472,9 @@ def apply(args):
     else:
         database = Path(db).resolve()
         print(f"Backup (taken before the interrupted apply): {target}", flush=True)
-    report = {
-        "backup": str(target), "rehearsal": rehearsal, "applied": [],
-        "skipped": [skip.to_dict() for skip in validated.skipped],
-        "memoirs": [], "covered": [], "cover_skipped": [], "cover": {},
-        "feedback": {"recorded": 0, "skipped": 0}, "questions": questions,
-        "warnings": validated.warnings, "critical": sorted(set(validated.critical)),
-        "withheld": [{"id": memory_id, "topic": info.get("topic"), "kind": info.get("kind")}
-                     for memory_id, info in sorted(run.withheld.items())],
-        "verify": [], "counts": {}, "removed_backups": [], "history": None, "error": None,
-    }
+    report = {**blank_report(run, asked), "backup": str(target), "rehearsal": rehearsal,
+              "skipped": [skip.to_dict() for skip in validated.skipped], "warnings": validated.warnings,
+              "critical": sorted(set(validated.critical))}
     log.start()
     try:
         partial = run_stages(run, validated, specs, docs, db, log, args.resume, keys=keys, resumed=resumed,
@@ -445,9 +495,7 @@ def apply(args):
         raise DreamError(f"{report['error']}\nthe backup is {target}; report: {path}")
     report["history"] = history.record(run, history.updated_ids_from_report(report), backup=str(target), db=db)
     report["removed_backups"] = remove_old_backups(database, args.keep_backups)
-    save_json(path, report)
-    print_summary(report, path)
-    return 0
+    return finish_report(run, report)
 
 
 def verify_command(args):
@@ -469,6 +517,8 @@ def register(commands):
     applier.add_argument("--dir", required=True)
     applier.add_argument("--memoir", action="append", default=[], metavar="FILE")
     applier.add_argument("--feedback", action="append", default=[], metavar="FILE")
+    applier.add_argument("--questions", action="append", default=[], metavar="FILE",
+                         help="open questions for the report; without any file, apply uses the accepted ones")
     applier.add_argument("--approve", action="store_true", help="needed when the run was read with --review")
     applier.add_argument("--hold-critical", action="store_true",
                          help="skip actions that touch critical notes (default: apply and report them)")

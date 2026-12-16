@@ -143,7 +143,7 @@ def check_one(spec: dict, run, db: str, live_ids: set, promoted=None) -> dict:
     name = spec.get("memoir") if isinstance(spec, dict) else None
     stats = {"memoir": name, "concepts": 0, "links": 0, "def_chars": 0, "src_chars": 0, "ratio": None}
     if errors:
-        return {"errors": errors, "warnings": warnings, "stats": stats, "rebuild_required": False}
+        return {"errors": errors, "warnings": warnings, "stats": stats}
     stored = stored_memoir(name, db)
     rebuild = bool(spec.get("rebuild", False))
     concepts = spec["concepts"]
@@ -156,7 +156,8 @@ def check_one(spec: dict, run, db: str, live_ids: set, promoted=None) -> dict:
     stats["concepts"] = len(names)
     stats["links"] = len(edges)
 
-    if names.count(OVERVIEW) != 1:
+    updating = stored is not None and not rebuild
+    if names.count(OVERVIEW) != 1 and not (updating and OVERVIEW in stored_concepts and OVERVIEW not in names):
         errors.append("exactly one concept must be named overview")
     for duplicate in sorted({n for n in names if names.count(n) > 1}):
         errors.append(f"duplicate concept name: {duplicate}")
@@ -167,9 +168,10 @@ def check_one(spec: dict, run, db: str, live_ids: set, promoted=None) -> dict:
         labels = concept.get("labels", [])
         if any("," in label for label in labels):
             errors.append(f"label with a comma: {concept['name']}")
-        if not any(label.startswith("type:") for label in labels):
+        refining = updating and concept["name"] in stored_concepts
+        if not refining and not any(label.startswith("type:") for label in labels):
             errors.append(f"no type: label: {concept['name']}")
-        if not any(prefix for prefix in src_prefixes(labels)):
+        if not refining and not any(prefix for prefix in src_prefixes(labels)):
             errors.append(f"no src: label: {concept['name']}")
         if secret_kind(concept["definition"]) or any(secret_kind(label) for label in labels):
             errors.append(f"definition matches a secret pattern: {concept['name']}")
@@ -227,35 +229,30 @@ def check_one(spec: dict, run, db: str, live_ids: set, promoted=None) -> dict:
                     f"{', '.join(missing)}); cover skips notes it does not cite"
                 )
 
-    src_chars = sum(len((run.memories[i].get("summary") or "")) for i in sources if i in run.memories)
-    def_chars = sum(
-        len(concept["definition"])
-        for concept in concepts
-        if concept["definition"] != (stored_concepts.get(concept["name"]) or {}).get("definition")
-    )
+    covered_ids = {memory_id for concept in concepts for memory_id in concept.get("covers", [])}
+    lengths = {i: len(run.memories[i].get("summary") or "") for i in sources if i in run.memories}
+    src_chars = sum(lengths.values())
+    allowed = sum(size if memory_id in covered_ids else CAP * size for memory_id, size in lengths.items())
+    def_chars = 0
+    for concept in concepts:
+        old = (stored_concepts.get(concept["name"]) or {}).get("definition")
+        if concept["definition"] != old:
+            def_chars += max(0, len(concept["definition"]) - len(old or ""))
     stats["def_chars"], stats["src_chars"] = def_chars, src_chars
     if src_chars:
         stats["ratio"] = round(def_chars / src_chars, 3)
-    if def_chars and def_chars > CAP * src_chars:
+    if def_chars > allowed:
         errors.append(
-            f"definitions are {def_chars} chars, over {int(CAP * 100)}% of {src_chars} source chars: "
-            "merge or cut concepts"
+            f"definitions add {def_chars} chars, over the {int(allowed)} allowed ({int(CAP * 100)}% of the "
+            "sources, plus all of each covered one): merge or cut concepts"
         )
 
-    rebuild_required = False
     if stored:
-        reasons = []
-        if any(source == OVERVIEW for source, _, _ in stored_links):
-            reasons.append("the stored memoir links out of overview")
-        stale = sorted(set(stored_concepts) - set(names) - set(promoted or ()))
-        if stale:
-            reasons.append("stored concepts missing from the spec: " + ", ".join(stale))
-        if reasons:
-            rebuild_required = True
-            if not rebuild:
-                errors.append("set \"rebuild\": true (" + "; ".join(reasons) + ")")
         if rebuild:
             by_name = {concept["name"]: concept for concept in concepts}
+            gone = sorted(set(stored_concepts) - set(names) - set(promoted or ()))
+            if gone:
+                warnings.append("rebuild deletes these stored concepts: " + ", ".join(gone))
             for concept_name, old in sorted(stored_concepts.items()):
                 prefixes = [p for p in src_prefixes(old["labels"]) if p]
                 if not prefixes or names_note(prefixes, live_ids):
@@ -267,30 +264,39 @@ def check_one(spec: dict, run, db: str, live_ids: set, promoted=None) -> dict:
                     )
     elif rebuild:
         warnings.append("rebuild set but the memoir is not stored yet; it is created")
-    return {"errors": errors, "warnings": warnings, "stats": stats, "rebuild_required": rebuild_required}
+    return {"errors": errors, "warnings": warnings, "stats": stats}
 
 
 def check_specs(specs: List[dict], run, db: str, promoted=None) -> dict:
     errors: List[str] = []
     warnings: List[str] = []
     stats = []
-    rebuild_required = []
     live_ids = {memory["id"] for memory in list_memories("--all", db=db)} | set(run.memories)
-    seen = set()
+    seen: Dict[str, set] = {}
+    repeated = [spec.get("memoir") for spec in specs if isinstance(spec, dict)]
+    stored_names = {name for name in repeated if isinstance(name, str) and repeated.count(name) > 1
+                    and stored_memoir(name, db) is not None}
+    rebuilt = set()
     for number, spec in enumerate(specs, 1):
         name = spec.get("memoir") if isinstance(spec, dict) else None
         tag = name if isinstance(name, str) and name else f"spec {number}"
         if isinstance(name, str):
+            concepts = spec.get("concepts")
+            names = {concept.get("name") for concept in concepts if isinstance(concept, dict)} \
+                if isinstance(concepts, list) else set()
             if name in seen:
-                errors.append(f"{tag}: memoir is in more than one spec")
-            seen.add(name)
+                if spec.get("rebuild") or name in rebuilt or name not in stored_names:
+                    errors.append(f"{tag}: memoir is in more than one spec, which only updates of a stored one allow")
+                for twice in sorted(str(item) for item in names & seen[name]):
+                    errors.append(f"{tag}: concept {twice} is in more than one spec")
+            seen.setdefault(name, set()).update(names)
+            if spec.get("rebuild"):
+                rebuilt.add(name)
         result = check_one(spec, run, db, live_ids, (promoted or {}).get(name))
         errors += [f"{tag}: {text}" for text in result["errors"]]
         warnings += [f"{tag}: {text}" for text in result["warnings"]]
         stats.append(result["stats"])
-        if result["rebuild_required"]:
-            rebuild_required.append(name)
-    return {"errors": errors, "warnings": warnings, "stats": stats, "rebuild_required": rebuild_required}
+    return {"errors": errors, "warnings": warnings, "stats": stats}
 
 
 def keep_copy(stored: dict, name: str, keep_dir) -> Path:

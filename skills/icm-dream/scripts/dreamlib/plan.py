@@ -1,3 +1,4 @@
+import hashlib
 import re
 import sys
 from dataclasses import asdict, dataclass, field
@@ -5,13 +6,13 @@ from pathlib import Path
 from typing import List
 
 from .core import IMPORTANCE_RANK as RANK
-from .core import IMPORTANCES, WATCHED, DreamError, list_memories, load_json, load_run, now_iso, render
+from .core import IMPORTANCES, WATCHED, DreamError, list_memories, load_json, load_run, now_iso, render, save_json
 from .patterns import missing_tokens, secret_kind, tokens
 
 ALLOWED = {
-    "rewrite": {"op", "id", "content", "absorb", "importance", "keywords", "reason"},
-    "edit": {"op", "id", "replacements", "reason"},
-    "forget": {"op", "id", "reason", "covered_by"},
+    "rewrite": {"op", "id", "content", "absorb", "importance", "keywords", "reason", "supersedes"},
+    "edit": {"op", "id", "replacements", "reason", "supersedes"},
+    "forget": {"op", "id", "reason", "covered_by", "supersedes"},
     "promote": {"op", "memoir", "concept", "definition", "labels", "reason"},
 }
 REQUIRED = {
@@ -23,6 +24,9 @@ REQUIRED = {
 MIN_TEXT = 20
 STATUS_ORDER = ("DRIFT", "HELD", "SECRET", "RAW_EXCERPT", "HELD_CRITICAL")
 INTERNAL = {"_n"}
+ACCEPTED_DIR = "accepted"
+KINDS = ("plans", "memoir", "feedback", "questions")
+CHECK_FILE = "check.txt"
 
 
 @dataclass
@@ -46,30 +50,102 @@ class Validated:
     questions: List[str] = field(default_factory=list)
 
 
+def named_ids(action):
+    if not isinstance(action, dict):
+        return set()
+    absorb = action.get("absorb")
+    ids = [action.get("id"), *(absorb if isinstance(absorb, list) else [])]
+    return {item for item in ids if isinstance(item, str)}
+
+
+def without_superseded(actions):
+    final = [action for action in actions if isinstance(action, dict) and action.get("supersedes") is True]
+    claimed = set().union(*(named_ids(action) for action in final))
+    kept = []
+    for action in actions:
+        if any(action is item for item in final):
+            if action.get("op") != "keep":
+                kept.append(action)
+            continue
+        ids = named_ids(action)
+        left = ids - claimed
+        if not ids & claimed:
+            kept.append(action)
+        elif left:
+            raise DreamError(f"an action with supersedes replaces one that also touches {', '.join(sorted(left))}; "
+                             "cover them too, or release them with op keep")
+    return kept
+
+
 def load_actions(paths):
     actions = []
     for path in paths:
         plan = load_json(path)
         if not isinstance(plan, dict) or not isinstance(plan.get("actions"), list):
             raise DreamError(f"{path} needs an 'actions' list")
+        if plan.get("questions"):
+            raise DreamError(f"{path}: open questions go in a questions-*.json file, not in a plan")
         actions += plan["actions"]
     if paths and not actions:
         raise DreamError("the plan has no actions")
+    for action in actions:
+        if isinstance(action, dict) and action.get("op") == "keep" and (
+                action.get("supersedes") is not True or not named_ids(action)):
+            raise DreamError("op keep needs an id and \"supersedes\": true")
+    actions = without_superseded(actions)
     for number, action in enumerate(actions, 1):
         if isinstance(action, dict):
             action["_n"] = number
     return actions
 
 
+def texts(value):
+    return isinstance(value, list) and bool(value) and all(isinstance(item, str) and item.strip() for item in value)
+
+
 def load_questions(paths):
-    questions = []
+    result = {"questions": [], "unverifiable": []}
     for path in paths:
-        plan = load_json(path)
-        items = plan.get("questions", []) if isinstance(plan, dict) else []
-        if not isinstance(items, list) or not all(isinstance(item, str) for item in items):
-            raise DreamError(f"{path}: questions must be a list of strings")
-        questions += items
-    return questions
+        doc = load_json(path)
+        if not isinstance(doc, dict) or not all(isinstance(doc.get(name, []), list) for name in result):
+            raise DreamError(f"{path} needs 'questions' and 'unverifiable' lists")
+        for number, item in enumerate(doc.get("questions", []), 1):
+            good = isinstance(item, dict) and texts(item.get("ids")) and texts(item.get("checked")) and all(
+                isinstance(item.get(name), str) and item[name].strip() for name in ("question", "why_user"))
+            if not good:
+                raise DreamError(f"{path}: question {number} needs question, ids, checked (what was looked at, "
+                                 "and what it showed) and why_user (why only the user can tell)")
+            if item["question"] not in [known["question"] for known in result["questions"]]:
+                result["questions"].append(item)
+        for number, item in enumerate(doc.get("unverifiable", []), 1):
+            if not isinstance(item, dict) or not texts(item.get("ids")) or not isinstance(item.get("why"), str):
+                raise DreamError(f"{path}: unverifiable {number} needs ids and why")
+            result["unverifiable"].append(item)
+    return result
+
+
+def file_digest(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def accepted_inputs(run):
+    found = {kind: [] for kind in KINDS}
+    for marker in sorted((Path(run.dir) / ACCEPTED_DIR).glob("*.json")):
+        entry = load_json(marker)
+        path = Path(entry["path"])
+        if not path.is_file() or file_digest(path) != entry["sha256"]:
+            raise DreamError(f"{path} changed after it was accepted; run accept on it again")
+        found[entry["kind"]].append(str(path))
+    return found
+
+
+def mark_accepted(run, kind, path, keep=True):
+    path = Path(path).resolve()
+    marker = Path(run.dir) / ACCEPTED_DIR / f"{path.name}"
+    if keep:
+        save_json(marker, {"kind": kind, "path": str(path), "sha256": file_digest(path)})
+    else:
+        marker.unlink(missing_ok=True)
 
 
 def number_of(action, fallback):
@@ -342,7 +418,10 @@ def emit_after(run, validated):
     for source in sorted(directory.glob("memories-*.md")):
         parts = []
         for memory_id, block in split_blocks(source.read_text(encoding="utf-8"), run.memories):
-            if memory_id not in after:
+            if memory_id in run.withheld:
+                parts.append(render(memory_id, {**run.memories[memory_id], "withheld": run.withheld[memory_id]["kind"]})
+                             + "\n")
+            elif memory_id not in after:
                 parts.append(block)
             elif after[memory_id] is not None:
                 parts.append(render(memory_id, after[memory_id]) + "\n")
@@ -373,8 +452,6 @@ def check_memoirs(paths, run):
     print(f"\nMemoir specs: {', '.join(map(str, paths))}")
     print_list("Errors:", result.get("errors", []))
     print_list("Warnings:", result.get("warnings", []))
-    if result.get("rebuild_required"):
-        print("Rebuild required: " + ", ".join(result["rebuild_required"]))
     if result.get("stats"):
         print("Stats: " + str(result["stats"]))
     return len(result.get("errors", []))
@@ -407,42 +484,111 @@ def summary_line(validated):
             "Nothing has been changed.")
 
 
+def inputs_of(args, run):
+    given = {kind: list(getattr(args, kind)) for kind in KINDS}
+    if any(given.values()):
+        return given
+    accepted = accepted_inputs(run)
+    if not any(accepted.values()):
+        raise DreamError("give at least one plan, --memoir, --feedback or --questions file, or accept some first")
+    return accepted
+
+
+def needs_reading(action, validated):
+    return bool(removed_ids(action)) or bool(set(touched_ids(action)) & set(validated.critical))
+
+
 def check(args):
-    if not (args.plans or args.memoir or args.feedback):
-        raise DreamError("give at least one plan, --memoir or --feedback file")
     run = load_run(args.dir)
-    actions = load_actions(args.plans)
-    validated = validate(actions, run, run.database, hold_critical=args.hold_critical or run.hold_critical)
-    validated.questions = load_questions(args.plans)
-    for action in validated.run:
-        print(describe(action, run))
-    if args.plans:
+    whole = not any(getattr(args, kind) for kind in KINDS) and not args.all
+    given = inputs_of(args, run)
+    questions = load_questions(given["questions"])
+    if given["plans"]:
+        validated = validate(load_actions(given["plans"]), run, run.database,
+                             hold_critical=args.hold_critical or run.hold_critical)
+        shown = [action for action in validated.run if not whole or needs_reading(action, validated)]
+        for action in shown:
+            print(describe(action, run))
+        if len(shown) < len(validated.run):
+            path = Path(run.dir) / CHECK_FILE
+            path.write_text("\n".join(describe(action, run) for action in validated.run) + "\n", encoding="utf-8")
+            print(f"\n{len(validated.run) - len(shown)} more actions only correct text and delete nothing: {path}")
         print_list("\nSkipped:", [f"[{skip.n}] {skip.op} {','.join(skip.ids)}: {skip.status} {skip.detail}"
                                   for skip in validated.skipped])
         print_list("\nWarnings:", validated.warnings)
         print(f"\n{summary_line(validated)}")
         if validated.critical:
             print("Critical memories affected: " + ", ".join(validated.critical))
-        print_list("Questions:", validated.questions)
-    if args.emit_after:
-        print_list("\nAfter files:", emit_after(run, validated))
+        if args.emit_after:
+            print_list("\nAfter files:", emit_after(run, validated))
+    elif args.emit_after:
+        print_list("\nAfter files:", emit_after(run, Validated(run=[], skipped=[], warnings=[])))
+    print_list("Questions:", [item["question"] for item in questions["questions"]])
     errors = 0
-    if args.memoir:
-        errors += check_memoirs(args.memoir, run)
-    if args.feedback:
-        errors += check_feedbacks(args.feedback, run)
+    if given["memoir"]:
+        errors += check_memoirs(given["memoir"], run)
+    if given["feedback"]:
+        errors += check_feedbacks(given["feedback"], run)
     if errors:
         raise DreamError(f"{errors} errors in memoir or feedback files")
 
 
+def others(paths, accepted):
+    mine = {str(Path(path).resolve()) for path in paths}
+    return [path for path in accepted if path not in mine]
+
+
+def accept(args):
+    run = load_run(args.dir)
+    given = {kind: list(getattr(args, kind)) for kind in KINDS}
+    if not any(given.values()):
+        raise DreamError("name the files to accept")
+    for kind in KINDS:
+        for path in given[kind]:
+            mark_accepted(run, kind, path, keep=False)
+    known = accepted_inputs(run)
+    empty = [path for path in given["plans"] if load_json(path).get("actions") == []]
+    plans = [path for path in given["plans"] if path not in empty]
+    if plans:
+        validated = validate(load_actions(others(plans, known["plans"]) + plans), run, run.database,
+                             hold_critical=run.hold_critical)
+        print_list("Warnings:", validated.warnings)
+        print(summary_line(validated))
+    load_questions(given["questions"])
+    errors = 0
+    if given["memoir"]:
+        errors += check_memoirs(others(given["memoir"], known["memoir"]) + given["memoir"], run)
+    if given["feedback"]:
+        errors += check_feedbacks(given["feedback"], run)
+    if errors:
+        raise DreamError(f"{errors} errors; nothing was accepted")
+    for kind in KINDS:
+        for path in given[kind]:
+            if path not in empty:
+                mark_accepted(run, kind, path)
+                print(f"accepted {path}")
+    for path in empty:
+        print(f"no actions in {path}; nothing to accept")
+
+
+def add_inputs(parser):
+    parser.add_argument("plans", nargs="*")
+    parser.add_argument("--dir", required=True)
+    parser.add_argument("--memoir", action="append", default=[], metavar="FILE")
+    parser.add_argument("--feedback", action="append", default=[], metavar="FILE")
+    parser.add_argument("--questions", action="append", default=[], metavar="FILE")
+
+
 def register(commands):
-    checker = commands.add_parser("check", help="validate plans, memoir specs and feedback; print before and after")
-    checker.add_argument("plans", nargs="*")
-    checker.add_argument("--dir", required=True)
-    checker.add_argument("--memoir", action="append", default=[], metavar="FILE")
-    checker.add_argument("--feedback", action="append", default=[], metavar="FILE")
+    checker = commands.add_parser(
+        "check", help="validate files and print before and after; without files, everything that was accepted")
+    add_inputs(checker)
+    checker.add_argument("--all", action="store_true", help="print every action, not only deletions and critical ones")
     checker.add_argument("--emit-after", action="store_true", help="write after-NN.md with notes as they will be")
     checker.add_argument("--hold-critical", action="store_true",
                          help="skip actions touching critical notes (status HELD_CRITICAL)")
     checker.set_defaults(run=check)
+    accepter = commands.add_parser("accept", help="validate reviewed files and register them for check and apply")
+    add_inputs(accepter)
+    accepter.set_defaults(run=accept)
     return checker

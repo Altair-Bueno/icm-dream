@@ -27,8 +27,13 @@ item with `--help` on a copy (`icm backup -o copy.db`, then `ICM_DB=copy.db`).
   it only when there are keywords.
 - Use `--flag=value` for every text value. A text starting with `-` is
   otherwise read as an option.
-- Every `update` loads the embedding model, about 2.5 s for a short text.
-  `forget` takes milliseconds. A large plan takes minutes.
+- Every `icm update` loads the embedding model, about 2.5 s for a short text.
+  `forget` takes milliseconds. One `icm serve` process loads it once, and its
+  `icm_memory_update` tool then takes about 0.6 s and stores the same vector.
+  `apply` uses that, and falls back to the command.
+- `--no-embeddings` makes an update instant but **keeps the old vector**, and
+  `icm embed` does not notice. Use it only on a copy that is thrown away, as
+  the rehearsal does.
 - `icm forget ID` deletes one memory, raw excerpt included. `icm forget
   --topic` deletes a whole topic, and `icm consolidate` collapses a topic
   into one summary: neither belongs in a dream.
@@ -43,7 +48,8 @@ item with `--help` on a copy (`icm backup -o copy.db`, then `ICM_DB=copy.db`).
 - The concept graph must stay acyclic over all relations together: after
   `a part-of overview`, `overview related-to a` is rejected. Link children
   to `overview`, never the reverse.
-- There is no command to delete one concept. A wrong concept is removed by
+- There is no command to delete one concept. Correct a wrong one with an update
+  spec that names only that concept. Removing it altogether means
   rebuilding: export the memoir, `memoir delete` it (concepts and links go
   with it), then create it again. `dream.py apply` does this for a spec with
   `"rebuild": true`, exporting the old memoir into the scratch directory

@@ -76,12 +76,74 @@ class PlanTest(DreamCase):
 
     def test_load_actions_numbers_across_files(self):
         first = self.plan(forget("A"), name="one.json")
-        second = self.plan(forget("B"), forget("C"), name="two.json", questions=["keep C?"])
+        second = self.plan(forget("B"), forget("C"), name="two.json")
         actions = plan.load_actions([first, second])
         self.assertEqual([action["_n"] for action in actions], [1, 2, 3])
-        self.assertEqual(plan.load_questions([first, second]), ["keep C?"])
         with self.assertRaises(core.DreamError):
             plan.load_actions([self.write_json("bad.json", {"steps": []})])
+        with self.assertRaises(core.DreamError):
+            plan.load_actions([self.plan(forget("B"), name="asks.json", questions=["keep C?"])])
+
+    def test_supersedes_replaces_the_earlier_action(self):
+        first = self.plan(edit("A", ("Postgres", "MySQL")), rewrite("B", "Uses PostgreSQL 17 here", ["C"]),
+                          name="one.json")
+        better = self.plan({**edit("A", ("Postgres", "PostgreSQL 18")), "supersedes": True}, name="two.json")
+        for paths in ([first, better], [better, first]):
+            actions = plan.load_actions(paths)
+            self.assertEqual(sorted(action["id"] for action in actions), ["A", "B"])
+            chosen = next(action for action in actions if action["id"] == "A")
+            self.assertEqual(chosen["replacements"][0]["replace"], "PostgreSQL 18")
+        partial = self.plan({**forget("B"), "supersedes": True}, name="three.json")
+        with self.assertRaises(core.DreamError) as caught:
+            plan.load_actions([first, partial])
+        self.assertIn("also touches C", str(caught.exception))
+        release = self.plan({**forget("B"), "supersedes": True},
+                            {"op": "keep", "id": "C", "reason": "still true", "supersedes": True}, name="four.json")
+        self.assertEqual(sorted(action["id"] for action in plan.load_actions([first, release])), ["A", "B"])
+        with self.assertRaises(core.DreamError):
+            plan.load_actions([self.plan({"op": "keep", "id": "C", "reason": "x"}, name="five.json")])
+
+    def test_questions_need_what_was_checked(self):
+        good = {"question": "Is C still used?", "ids": ["C"], "checked": ["calendar: no entry"],
+                "why_user": "only the user plans this"}
+        path = self.write_json("questions-1.json", {
+            "questions": [good, good], "unverifiable": [{"ids": ["A"], "why": "the mailbox is not connected"}]})
+        loaded = plan.load_questions([path])
+        self.assertEqual(loaded["questions"], [good])
+        self.assertEqual(loaded["unverifiable"][0]["ids"], ["A"])
+        for bad in ("Is C used?", {**good, "checked": []}, {**good, "why_user": " "}):
+            with self.assertRaises(core.DreamError):
+                plan.load_questions([self.write_json("questions-2.json", {"questions": [bad]})])
+
+    def test_accepted_files_are_the_default_input(self):
+        self.assertEqual(self.dream("read", "t").returncode, 0)
+        path = self.plan(forget("C"), edit("M", ("caching", "storage")), name="work/plan-t-1.json")
+        empty = self.plan(name="work/plan-t-2.json")
+        self.assertEqual(self.dream("check").returncode, 1)
+        accepted = self.dream("accept", path, empty)
+        self.assertEqual(accepted.returncode, 0, accepted.stderr)
+        self.assertIn("nothing to accept", accepted.stdout)
+        result = self.dream("check")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("forget C", result.stdout)
+        self.assertNotIn("edit M", result.stdout)
+        self.assertIn("1 more actions only correct text", result.stdout)
+        self.assertIn("edit M", (self.work / "check.txt").read_text())
+        clash = self.dream("accept", self.plan(forget("C"), name="work/plan-x-1.json"))
+        self.assertEqual(clash.returncode, 1)
+        self.assertIn("more than once", clash.stderr)
+        self.plan(forget("A"), name="work/plan-t-1.json")
+        changed = self.dream("check")
+        self.assertEqual(changed.returncode, 1)
+        self.assertIn("changed after it was accepted", changed.stderr)
+
+    def test_flagged_note_is_held_and_hidden(self):
+        self.assertEqual(self.dream("read", "t").returncode, 0)
+        (self.work / core.FLAGGED_FILE).write_text("C\n")
+        result = self.dream("check", self.plan(forget("C")), "--emit-after")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("HELD", result.stdout)
+        self.assertNotIn("SQLite", "".join(path.read_text() for path in self.work.glob("after-*.md")))
 
     def test_structural_problems_abort_the_whole_plan(self):
         run = self.make_run()
@@ -223,9 +285,10 @@ class PlanTest(DreamCase):
     def test_check_prints_before_after_and_changes_nothing(self):
         before = self.memories()
         self.assertEqual(self.dream("read", "t", "--protect", "C").returncode, 0)
-        path = self.plan(forget("C"), rewrite("B", "Uses PostgreSQL 17 in every service", ["A"], importance="low"),
-                         questions=["Is SQLite still used?"])
-        result = self.dream("check", path)
+        path = self.plan(forget("C"), rewrite("B", "Uses PostgreSQL 17 in every service", ["A"], importance="low"))
+        asked = self.write_json("questions-1.json", {"questions": [
+            {"question": "Is SQLite still used?", "ids": ["C"], "checked": ["code: none"], "why_user": "plans"}]})
+        result = self.dream("check", path, "--questions", asked)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("[2] rewrite B", result.stdout)
         self.assertIn("- A (t, high): Uses Postgres", result.stdout)
@@ -319,15 +382,15 @@ class PlanTest(DreamCase):
         return run
 
     def check_args(self, **extra):
-        values = {"dir": str(self.work), "plans": [], "memoir": [], "feedback": [], "emit_after": False,
-                  "hold_critical": False}
+        values = {"dir": str(self.work), "plans": [], "memoir": [], "feedback": [], "questions": [], "emit_after": False,
+                  "all": False, "hold_critical": False}
         values.update(extra)
         return Namespace(**values)
 
     def test_memoir_and_feedback_errors_fail_check(self):
         self.write_state()
         memoir = types.SimpleNamespace(check_specs=lambda specs, run, db: {
-            "errors": [f"{specs[0]['memoir']}: two overviews"], "warnings": [], "stats": {}, "rebuild_required": []})
+            "errors": [f"{specs[0]['memoir']}: two overviews"], "warnings": [], "stats": {}})
         feedback = types.SimpleNamespace(check_feedback=lambda doc, run, db: {
             "errors": [], "warnings": ["thin evidence"], "already_recorded": [], "stats": {}})
         spec = self.write_json("memoir-1.json", {"memoir": "m"})

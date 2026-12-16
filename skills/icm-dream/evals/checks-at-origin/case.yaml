@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: checks-at-origin
+expected_outcome: |
+  With no code involved, claims are checked in the calendar and documents they came from, wrong ones are corrected in place, what cannot be reached is reported instead of asked, and the user's own preference stands.
+context:
+  scaffold_script: place-files.sh

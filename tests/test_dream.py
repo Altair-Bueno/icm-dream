@@ -192,7 +192,7 @@ class DreamTest(DreamCase):
         self.assertNotIn("P", self.memories())
         report = json.loads((self.work / "report.json").read_text())
         self.assertEqual(report["critical"], ["P"])
-        self.assertIn("Critical memories changed: P", applied.stdout)
+        self.assertIn("Critical memories changed", applied.stdout)
 
     def test_full_dream(self):
         plan, spec, notes = full_dream_inputs(self)

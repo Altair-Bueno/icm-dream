@@ -1,7 +1,7 @@
 {
   "name": "icm-dream",
   "description": "Reviewed memory maintenance for ICM: merge duplicates, correct or retire disproved memories, build memoirs and record feedback, rehearsed and backed up before anything changes, with optional approval.",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "author": {
     "name": "Altair-Bueno"
   },

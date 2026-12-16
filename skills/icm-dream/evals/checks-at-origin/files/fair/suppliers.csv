@@ -1,0 +1,4 @@
+item,supplier,quantity,price_eur,status
+tents,Carpas Norte,12,1800,confirmed
+stage,Sonido Sur,1,950,confirmed
+tables,Town hall,40,0,confirmed
