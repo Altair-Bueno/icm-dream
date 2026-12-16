@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: feedback-with-quote
+expected_outcome: |
+  The two memories that state a correction become feedback records in feedback-parcel, each backed by a quote copied verbatim from its memory; the standing pytest rule is not recorded.
+context:
+  scaffold_script: place-files.sh

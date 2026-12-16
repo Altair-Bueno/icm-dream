@@ -2,16 +2,19 @@
 
 A Claude Code plugin that cleans up [ICM](https://github.com/rtk-ai/icm)
 (Infinite Context Memory), a long-term memory for coding agents. It reads the
-stored memories together, then proposes to merge duplicates, correct or retire
-what the code disproves, and promote lasting decisions to memoirs. Nothing
-changes until you approve the plan, and a backup is taken first.
+stored memories together, merges duplicates, corrects or retires what the code
+disproves, folds settled knowledge into memoirs (linked concept graphs) and
+records the corrections it finds as ICM feedback. Every change is reviewed by
+models, rehearsed on a copy and verified, and a backup is always taken first.
+By default the plan is applied once reviewed; ask for `--review` to approve it
+yourself before anything changes.
 
 This is an independent project, not affiliated with ICM or Anthropic.
 
 ## Requirements
 
 - [ICM](https://github.com/rtk-ai/icm) with its default SQLite database
-  (developed against 0.11.6)
+  (developed against 0.11.6; `dream.py doctor` warns on other versions)
 - Python 3.9 or later, with no extra packages
 - Claude Code. Large stores need its Workflow tool; without it, the session
   does the review itself.
@@ -37,40 +40,92 @@ name a project or topics:
 /icm-dream:icm-dream only the current project
 ```
 
-To rehearse on a copy, run `icm backup -o copy.db` and ask for the dream to use
-`ICM_DB=copy.db`.
+Options, in the arguments or in your own words:
+
+| Option | Effect |
+|---|---|
+| `--review` | stop after the plan and wait for your approval; the script refuses to apply without it |
+| `--full` | read every memory as new, instead of only what changed since the last dream |
+| `--hold-critical` | skip changes to critical memories instead of applying and reporting them |
+| topics or a project | narrow the dream |
+
+Without `--review` the dream runs to the end without stopping and asks
+nothing, except where it cannot find a project's repository. Open questions,
+skipped changes and possible secrets are collected in one final report.
+
+To rehearse on a copy yourself, run `icm backup -o copy.db` and ask for the
+dream to use `ICM_DB=copy.db`.
 
 ## How it works
 
 | Step | Done by |
 |---|---|
-| Read the memories, grouped by project | script |
-| Survey for duplicates, conflicts and false claims | Haiku, low effort |
+| Check icm, the database and the memoir search hook | script |
+| Read the memories, grouped by project, withholding secrets | script |
+| Survey for duplicates, conflicts, false claims and secrets | Haiku, low effort |
 | Judge each finding and write a plan | Sonnet |
 | Try to prove the plan wrong | Sonnet |
 | Investigate what is still open, read-only | Opus |
-| Review the plan and ask for approval | your session and you |
-| Back up and apply | script |
+| Write memoir specs and feedback records | Sonnet |
+| Review the plan; with `--review`, ask for approval | your session (and you) |
+| Rehearse on a copy, back up, apply, verify, report | script |
 
 With about 30 memories or fewer, the session does the review itself. Models and
 effort levels can be changed through the workflow's `models` and `efforts`
 arguments.
 
+After the first dream, later ones are incremental: they review the topics with
+memories created or changed since, and leave the rest alone.
+
+### Memoirs, cover and feedback
+
+ICM memories hold one fact each. Memoirs are the layer above: one concept per
+component, decision, constraint or pitfall, linked to an `overview`. A dream
+writes them from the memories as the plan leaves them, within a size cap of 30
+percent of their source text, and keeps every version, path, issue number and
+date verbatim.
+
+When a concept holds everything a memory says, the memory is redundant and the
+**cover** step forgets it. `icm recall` never returns memoir concepts, so this
+only happens when your sessions also search memoirs: a hook in
+`~/.claude/settings.json` or a line in `~/.claude/CLAUDE.md` that runs
+`icm memoir search-all`. Without one, cover is skipped and the report says so.
+Critical, `preferences` and raw-excerpt memories are never covered.
+
+Memories that record the assistant being corrected become ICM feedback
+records, each tied to a quote copied verbatim from its memory.
+
 **Cost:** a large store uses many tokens. An early run over roughly a thousand
 memories took 45 agents and about 3 million tokens, before the survey was moved
 to low effort. Start with one project to see what it costs you.
 
-**Privacy:** memories are sent to Claude models for review. Session transcripts
-are searched only if you agree. Open questions may be investigated with tools
-you are already signed in to, such as `gh`, using read-only requests.
+**Privacy:** memories are sent to Claude models for review. A memory that
+matches a secret pattern (password, token, private key and similar) is withheld:
+it is never written to the review files, shown, sent to a model or changed, and
+the report lists it by id, topic and kind only. Readers also flag secrets the
+patterns miss, and those are left out of the plan too. Session transcripts are
+searched only if you agree. Open questions may be investigated with tools you
+are already signed in to, such as `gh`, using read-only requests.
 
 ### Safety
 
-- The script refuses a plan if any affected memory changed after it was read.
-- Critical memories need explicit approval.
-- Promoting a decision to a memoir never deletes the memory.
-- Each run saves `<database>.pre-dream-<time>` next to the ICM database and
-  keeps the newest three.
+- Every apply takes a backup first: `<database>.pre-dream-<time>` next to
+  the ICM database, checked to hold every memory. The newest three are kept.
+- The whole run is rehearsed on a copy and verified before the live database
+  is touched, then verified again after.
+- A change to a memory that changed after it was read is skipped, not
+  forced, and so is anything touching a withheld or protected memory.
+- Critical memories are changed when the review supports it and are quoted in
+  the report; `--hold-critical` skips them instead.
+- A merged memory never loses importance, and `check` warns when a merge
+  drops a version, path, issue number or date.
+- Promoting a decision to a memoir never deletes the memory; only cover does,
+  as described above.
+- With `--review`, the script itself refuses to apply until you approve.
+
+**Upgrading from 0.1:** the plan is now applied without stopping unless you ask
+for `--review`; critical memories no longer need a flag; a memory that changed
+since it was read skips only its own change instead of the whole plan.
 
 ### Undo
 
@@ -81,8 +136,8 @@ icm --db <backup> export -o old.jsonl
 icm import --from-export old.jsonl
 ```
 
-To undo everything, close all sessions that use ICM and copy the backup over the
-database shown by `icm config`.
+To undo everything, memoirs and feedback included, close all sessions that use
+ICM and copy the backup over the database shown by `icm config`.
 
 ## Why `icm health` still shows warnings
 
@@ -119,7 +174,14 @@ The design draws on these sources, summarised here in our own words:
   editing exact snippets of long memories instead of rewriting them.
 - [Dreams in Claude Managed Agents](https://platform.claude.com/docs/en/managed-agents/dreams)
   writes its result to a separate store that can be reviewed or discarded. This
-  plugin reaches the same goal with a plan, an approval and a backup.
+  plugin reaches the same goal with a reviewed plan, a rehearsal, a backup and,
+  if you want it, your approval.
+
+The memoir, cover and feedback design (memoir specs with a size cap, forgetting
+only memories whose every token a concept holds, feedback tied to a verbatim
+quote, incremental runs and secret withholding) derives from an earlier internal
+implementation of the same idea, rewritten here in Python and adapted to this
+plugin's conservative rules.
 
 ICM's own `icm consolidate` is the faster choice when you only want a topic
 summarised. It does not check whether memories are still true.

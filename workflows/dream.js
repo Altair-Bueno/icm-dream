@@ -1,25 +1,31 @@
 export const meta = {
   name: 'icm-dream-review',
-  description: 'Review ICM memories with low-cost models and draft a verified maintenance plan',
+  description: 'Review ICM memories with low-cost models and draft a verified maintenance plan, memoir specs and feedback records',
   whenToUse:
-    'Invoked by the icm-dream skill after `dream.py read`. Requires args {dir, script, groups: [{name, files, repo?, transcripts?}]}; optional {models, efforts}. A group with questionsFile instead of files only resolves those questions. Changes no memories: it writes plan files for `dream.py check`.',
+    'Invoked by the icm-dream skill after `dream.py read`. Requires args {dir, script, groups: [{name, files, repo?, transcripts?}]}; optional {memoirs, feedback, references, models, efforts}. A group with questionsFile instead of files only resolves those questions. Changes no memories: it writes plan, memoir and feedback files for `dream.py check` and `dream.py apply`.',
   phases: [
     { title: 'Survey', detail: 'one reader per kind of problem', model: 'haiku' },
     { title: 'Judge', detail: 'settle each finding against the evidence', model: 'sonnet' },
     { title: 'Verify', detail: 'look for lost detail and weak deletions', model: 'sonnet' },
     { title: 'Resolve', detail: 'investigate what the judges could not settle', model: 'opus' },
+    { title: 'Prepare', detail: 'write the memories as the plans leave them', model: 'haiku' },
+    { title: 'Memoir', detail: 'fold settled knowledge into memoir specs', model: 'sonnet' },
+    { title: 'Feedback', detail: 'turn stated corrections into feedback records', model: 'sonnet' },
   ],
 }
 
 const ARGS = typeof args === 'string' ? JSON.parse(args) : args || {}
 const { dir, script, groups } = ARGS
+const wantMemoirs = ARGS.memoirs === true
+const wantFeedback = ARGS.feedback === true
 const complete = (group) => /^[\w.-]+$/.test(group.name) && (group.questionsFile || (Array.isArray(group.files) && group.files.length))
 if (!dir || !script || !Array.isArray(groups) || !groups.length || !groups.every(complete)) {
   throw new Error('icm-dream-review requires args {dir, script, groups: [{name, files}]}')
 }
 if (new Set(groups.map((group) => group.name)).size !== groups.length) throw new Error('group names must be unique')
-const models = { survey: 'haiku', judge: 'sonnet', verify: 'sonnet', resolve: 'opus', ...ARGS.models }
-const efforts = { survey: 'low', ...ARGS.efforts }
+const models = { survey: 'haiku', judge: 'sonnet', verify: 'sonnet', resolve: 'opus', prepare: 'haiku', memoir: 'sonnet', feedback: 'sonnet', ...ARGS.models }
+const efforts = { survey: 'low', prepare: 'low', ...ARGS.efforts }
+const references = ARGS.references || `${script.replace(/[\\/][^\\/]+[\\/][^\\/]+$/, '')}/references`
 const FILES_PER_READER = 6
 const FINDINGS_PER_JUDGE = 12
 const MAX_JUDGES = 3
@@ -37,22 +43,30 @@ const lensesFor = (repo) => [
     key: 'conflicts',
     ask: 'Memories that contradict or supersede each other, including progress notes for work that a later memory records as finished. List every memory involved, the surviving one too.',
   },
+  ...(repo || !wantMemoirs
+    ? [
+        {
+          key: 'claims',
+          ask: `${repo ? `Memories whose claims about the code in ${repo} look wrong: check concrete claims such as paths, versions, settings, constants and names with quick searches there. Report only claims that something you found contradicts; not finding something proves nothing.` : ''}${wantMemoirs ? '' : `${repo ? ' Also report settled' : 'Settled'} decisions or invariants that will matter for years, as kind "lasting", five at most.`}${repo ? '' : ' There is no repository to check claims against, so do not report any as disproved.'}`,
+        },
+      ]
+    : []),
   {
-    key: 'claims',
-    ask: `${repo ? `Memories whose claims about the code in ${repo} look wrong: check concrete claims such as paths, versions, settings, constants and names with quick searches there. Report only claims that something you found contradicts; not finding something proves nothing. Also report settled` : 'Settled'} decisions or invariants that will matter for years, as kind "lasting", five at most.${repo ? '' : ' There is no repository to check claims against, so do not report any as disproved.'}`,
+    key: 'secrets',
+    ask: 'Memories that hold a credential or other secret: a password, token, API key, private key, connection string with a password, or a personal access code, including ones written in an unusual shape a pattern match would miss. Report them as kind "secret". In "why" name only the kind of secret, never the value or any part of it. Memories shown as withheld stubs are already handled: skip them.',
   },
 ]
 
 const ACTIONS = `{"op": "rewrite", "id": "<memory to keep>", "content": "<new text>", "absorb": ["<ids it replaces>"], "reason": "..."}
 {"op": "edit", "id": "...", "replacements": [{"find": "<exact text that occurs once>", "replace": "<new text, or empty to remove it>"}], "reason": "..."}
-{"op": "forget", "id": "...", "reason": "..."}
-{"op": "promote", "memoir": "<project>", "concept": "<kebab-case>", "definition": "...", "labels": "type:decision", "reason": "..."}`
+{"op": "forget", "id": "...", "reason": "..."}${wantMemoirs ? '' : `
+{"op": "promote", "memoir": "<project>", "concept": "<kebab-case>", "definition": "...", "labels": "type:decision", "reason": "..."}`}`
 
 const CRITERIA = `- rewrite: only to merge true duplicates or correct an error, never to polish style. Build it from the original wording. Keep every reason, date, version, path, issue number and exception. Keep the degree of certainty: planned, suspected, decided and done are different claims.
 - edit: the safe way to correct or remove a few wrong statements inside a long memory. Everything else stays exactly as it was.
-- When merging, the result keeps the importance of "id", so keep the most important memory.
+- When merging, the result keeps the highest importance of the memories merged.
 - forget: only when another memory fully covers it, or evidence contradicts it. Cite that evidence.
-- promote: only for settled, long-lived knowledge. The memory stays as well.`
+${wantMemoirs ? '- Lasting knowledge is folded into memoirs by a later stage: do not promote, and do not forget a memory only because it is lasting.' : '- promote: only for settled, long-lived knowledge. The memory stays as well.'}`
 
 const FINDINGS = {
   type: 'object',
@@ -64,7 +78,7 @@ const FINDINGS = {
         type: 'object',
         required: ['kind', 'ids', 'why'],
         properties: {
-          kind: { type: 'string', enum: ['duplicate', 'conflict', 'disproved', 'lasting'] },
+          kind: { type: 'string', enum: ['duplicate', 'conflict', 'disproved', 'lasting', 'secret'] },
           ids: { type: 'array', items: { type: 'string' }, minItems: 1 },
           why: { type: 'string', description: 'One or two sentences, with file:line evidence if any' },
         },
@@ -99,6 +113,35 @@ const VERIFIED = {
     actions: { type: 'integer', description: 'Number of actions left in the plan file' },
     corrections: { type: 'array', items: { type: 'string' }, description: 'What you fixed or removed, and why' },
     questions: { type: 'array', items: { type: 'string' } },
+  },
+}
+
+const PREPARED = {
+  type: 'object',
+  required: ['ok', 'files'],
+  properties: {
+    ok: { type: 'boolean', description: 'True if the command exited 0' },
+    files: { type: 'array', items: { type: 'string' }, description: 'The after files it listed' },
+    error: { type: 'string' },
+  },
+}
+
+const MEMOIRED = {
+  type: 'object',
+  required: ['specs', 'notes'],
+  properties: {
+    specs: { type: 'array', items: { type: 'string' }, description: 'Paths of memoir spec files that pass check' },
+    notes: { type: 'array', items: { type: 'string' }, description: 'Missing facts, stored concepts that are wrong, rebuilds required' },
+  },
+}
+
+const FEEDBACKED = {
+  type: 'object',
+  required: ['file', 'records', 'rejected'],
+  properties: {
+    file: { type: ['string', 'null'], description: 'Path of the feedback file that passes check, or null if none was written' },
+    records: { type: 'integer' },
+    rejected: { type: 'integer' },
   },
 }
 
@@ -199,8 +242,17 @@ Copy ids exactly. Someone else verifies your findings, so include plausible ones
   )
   const missed = readers.filter((_, i) => !surveyed[i]).map(({ g, lens }) => `${name}: ${lens.key}, file set ${g + 1}`)
 
+  const found = surveyed.filter(Boolean).flatMap((result) => result.findings)
+  const protect = [...new Set(found.filter((finding) => finding.kind === 'secret').flatMap((finding) => finding.ids))]
+  if (protect.length) log(`${name}: ${protect.length} memories may hold a secret and are left out of the plan`)
+  const held = new Set(protect)
+  const usable = found
+    .filter((finding) => finding.kind !== 'secret')
+    .map((finding) => ({ ...finding, ids: finding.ids.filter((id) => !held.has(id)) }))
+    .filter((finding) => finding.ids.length)
+
   const clusters = []
-  for (const finding of surveyed.filter(Boolean).flatMap((result) => result.findings)) {
+  for (const finding of usable) {
     const ids = new Set(finding.ids)
     const merged = { ids, findings: [finding] }
     for (let i = clusters.length - 1; i >= 0; i--) {
@@ -213,7 +265,7 @@ Copy ids exactly. Someone else verifies your findings, so include plausible ones
     clusters.push(merged)
   }
   log(`${name}: ${clusters.length} separate issues to judge`)
-  if (!clusters.length) return { plans: [], unverified: [], questions: [], corrections: [], missed }
+  if (!clusters.length) return { plans: [], unverified: [], questions: [], corrections: [], missed, protect }
 
   const total = clusters.reduce((sum, cluster) => sum + cluster.findings.length, 0)
   const judges = Math.min(MAX_JUDGES, Math.ceil(total / FINDINGS_PER_JUDGE))
@@ -270,12 +322,13 @@ Fix what it reports. If nothing should change, write an empty actions list.`,
     questions: done.flatMap((result) => result.questions),
     corrections: done.flatMap((result) => result.corrections),
     missed,
+    protect,
   }
 }
 
 async function dream(group) {
   const reviewed = group.questionsFile
-    ? { plans: [], unverified: [], questions: [], corrections: [], missed: [] }
+    ? { plans: [], unverified: [], questions: [], corrections: [], missed: [], protect: [] }
     : await review(group)
   const resolved = await resolve(group, reviewed.questions, [...reviewed.plans, ...reviewed.unverified])
   return {
@@ -285,18 +338,108 @@ async function dream(group) {
     corrections: [...reviewed.corrections, ...resolved.corrections],
     answers: resolved.answers,
     missed: [...reviewed.missed, ...resolved.missed],
+    protect: reviewed.protect,
   }
+}
+
+const quoted = (paths) => paths.map((path) => `"${path}"`).join(' ')
+const afterFile = (path) => path.replace(/memories-([^\\/]*)$/, 'after-$1')
+
+async function prepare(plans) {
+  if (!plans.length) return { ok: true, files: [] }
+  const prepared = await agent(
+    `Run exactly this command and nothing else, then report whether it exited 0 and the after files it listed:
+python3 "${script}" check --dir "${dir}" ${quoted(plans)} --emit-after
+
+Do not read, edit or fix anything. If it fails, put its last error line in "error".`,
+    { label: 'after-files', phase: 'Prepare', model: models.prepare, effort: efforts.prepare, schema: PREPARED },
+  )
+  return prepared || { ok: false, files: [], error: 'the agent did not finish' }
+}
+
+async function writeMemoirs({ name, files }, plans, sources, protect) {
+  const brief = `${references}/memoir-brief.md`
+  const result = await agent(
+    `Fold the settled, long-lived knowledge in one group of an AI agent's long-term memories into memoir specs: a linked concept graph above the memories.
+
+Read ${brief} completely first. It defines the file shape, the rules and the size cap. Follow it exactly.
+
+The memories, as they will be once the plans are applied, are in:
+${sources.join('\n')}
+Memoirs already stored are exported as JSON in ${dir}/memoirs/ (the folder may be empty or missing). Print a memory in full with: python3 "${script}" show --dir "${dir}" <id>...
+${protect.length ? `Never use these memories, which may hold a secret: ${protect.join(', ')}.\n` : ''}
+Write each spec to ${dir}/memoir-${name}-<n>.json, numbered from 1. Usually one memoir per project is right; write none if the group holds no durable knowledge.
+Validate each with: python3 "${script}" check --dir "${dir}" ${quoted(plans)} --memoir <spec>
+Fix what it reports and run it again until it is clean. Never pass --emit-after.
+
+${RULES}`,
+    { label: `${name}:memoir`, phase: 'Memoir', model: models.memoir, effort: efforts.memoir, schema: MEMOIRED },
+  )
+  return result || { specs: [], notes: [], missed: [`${name}: memoir writing`] }
+}
+
+async function writeFeedback({ name }, plans, sources, protect) {
+  const brief = `${references}/feedback-brief.md`
+  const file = `${dir}/feedback-${name}.json`
+  const result = await agent(
+    `Find the memories in one group of an AI agent's long-term memories that record the assistant being corrected, and turn them into feedback records.
+
+Read ${brief} completely first. It defines what qualifies, the file shape and the checks. Follow it exactly.
+
+The memories are in:
+${sources.join('\n')}
+Print a memory in full with: python3 "${script}" show --dir "${dir}" <id>...
+${protect.length ? `Never use these memories, which may hold a secret: ${protect.join(', ')}.\n` : ''}
+If at least one memory qualifies, write ${file} and validate it with: python3 "${script}" check --dir "${dir}" ${quoted(plans)} --feedback "${file}"
+Fix what it reports and run it again until it is clean. Never pass --emit-after. If nothing qualifies, write no file and return file null.
+
+${RULES}`,
+    { label: `${name}:feedback`, phase: 'Feedback', model: models.feedback, effort: efforts.feedback, schema: FEEDBACKED },
+  )
+  return result || { file: null, records: 0, rejected: 0, missed: [`${name}: feedback`] }
 }
 
 const reviewed = await parallel(groups.map((group) => () => dream(group)))
 const lost = groups.filter((_, i) => !reviewed[i]).map((group) => `${group.name}: the whole group`)
 const kept = reviewed.filter(Boolean)
 const all = (key) => kept.flatMap((result) => result[key])
+const plans = all('plans')
+const protect = [...new Set(all('protect'))]
+
+const memoirs = []
+const feedback = []
+const later = []
+const writable = groups.filter((group, i) => reviewed[i] && !group.questionsFile)
+if ((wantMemoirs || wantFeedback) && writable.length) {
+  const prepared = await prepare(plans)
+  if (!prepared.ok) {
+    later.push(`memoirs and feedback: the after files could not be written (${prepared.error || 'unknown error'})`)
+  } else {
+    const sourcesFor = (group) => (plans.length ? group.files.map(afterFile) : group.files)
+    const written = await parallel(
+      writable.flatMap((group) => [
+        ...(wantMemoirs ? [() => writeMemoirs(group, plans, sourcesFor(group), protect).then((result) => ({ kind: 'memoir', group, result }))] : []),
+        ...(wantFeedback ? [() => writeFeedback(group, plans, group.files, protect).then((result) => ({ kind: 'feedback', group, result }))] : []),
+      ]),
+    )
+    for (const entry of written) {
+      if (!entry) continue
+      const { kind, group, result } = entry
+      if (result.missed) later.push(...result.missed)
+      if (kind === 'memoir') memoirs.push(...result.specs.map((spec) => ({ spec, group: group.name, notes: result.notes })))
+      else if (result.file) feedback.push({ file: result.file, group: group.name, records: result.records, rejected: result.rejected })
+    }
+  }
+}
+
 return {
-  plans: all('plans'),
+  plans,
   unverified: all('unverified'),
   questions: all('questions'),
   corrections: all('corrections'),
   answers: all('answers'),
-  missed: [...lost, ...all('missed')],
+  missed: [...lost, ...all('missed'), ...later],
+  memoirs,
+  feedback,
+  protect,
 }

@@ -10,8 +10,8 @@
     {
       "name": "icm-dream",
       "source": "./",
-      "description": "Reviewed memory maintenance for ICM: merge duplicates, correct or retire disproved memories and promote lasting decisions, with a backup and your approval before anything changes.",
-      "version": "0.1.0",
+      "description": "Reviewed memory maintenance for ICM: merge duplicates, correct or retire disproved memories, build memoirs and record feedback, rehearsed and backed up before anything changes, with optional approval.",
+      "version": "0.2.0",
       "category": "workflow",
       "keywords": [
         "icm",

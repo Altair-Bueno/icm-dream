@@ -1,0 +1,14 @@
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "icm memoir search-all \"$CLAUDE_USER_PROMPT\" 2>/dev/null | head -c 4000"
+          }
+        ]
+      }
+    ]
+  }
+}
