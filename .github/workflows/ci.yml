@@ -43,6 +43,9 @@ jobs:
       - uses: jdx/mise-action@v5.6.2
         with:
           install_args: python github:rtk-ai/icm
+      # icm's Linux builds load ONNX Runtime at run time
+      - if: runner.os == 'Linux'
+        run: mise exec -- icm embeddings download
       - run: mise run test-python
 
   test-workflow:
