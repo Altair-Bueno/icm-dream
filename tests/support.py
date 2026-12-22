@@ -39,7 +39,7 @@ class DreamCase(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        self.dir = Path(directory.name)
+        self.dir = Path(directory.name).resolve()
         self.db = self.dir / "icm.db"
         self.work = self.dir / "work"
         self.claude = self.dir / "claude"

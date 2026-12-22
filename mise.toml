@@ -1,0 +1,42 @@
+#:schema https://mise.jdx.dev/schema/mise.json
+min_version = "2026.12"
+
+[tools]
+"github:rtk-ai/icm" = { version = "0.11.10", version_prefix = "icm-v" }
+node = "26"
+python = "3.9"
+typos = "1.53"
+
+[settings]
+experimental = true
+
+[hooks]
+postinstall = [
+  "mise generate git-pre-commit --write --hook pre-commit --task pre-commit",
+  "mise generate git-pre-commit --write --hook pre-push --task pre-push",
+]
+
+[tasks.test-python]
+description = "Run the Python tests, four files at a time"
+dir = "{{config_root}}/tests"
+run = "printf '%s\\n' test_*.py | sed 's/\\.py$//' | xargs -P 4 -n 1 python3 -m unittest"
+
+[tasks.test-workflow]
+description = "Run the tests of the workflow script"
+run = "node --test tests/workflow.test.mjs"
+
+[tasks.test]
+description = "Run every test"
+depends = ["test-python", "test-workflow"]
+
+[tasks.typos]
+description = "Check spelling with typos"
+run = "typos"
+
+[tasks.pre-commit]
+description = "Check what a commit must pass: spelling"
+depends = ["typos"]
+
+[tasks.pre-push]
+description = "Check what a push must pass: the tests"
+depends = ["test"]
