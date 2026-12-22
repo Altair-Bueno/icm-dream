@@ -46,6 +46,13 @@ jobs:
       # icm's Linux builds load ONNX Runtime at run time
       - if: runner.os == 'Linux'
         run: mise exec -- icm embeddings download
+      # Test files run at the same time and share the model, so fetch it first
+      - name: Download the embedding model
+        run: |
+          mise exec -- icm store -t warm-up -c "Loads the embedding model"
+          mise exec -- icm embed --force
+        env:
+          ICM_DB: ${{ runner.temp }}/warm-up.db
       - run: mise run test-python
 
   test-workflow:
