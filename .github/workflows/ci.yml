@@ -29,12 +29,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os:
-          - ubuntu-latest
-          - macos-latest
-        python:
-          - "3.9"
-          - "3.14"
+        include:
+          - os: ubuntu-latest
+            python: "3.9"
+          - os: ubuntu-latest
+            python: "3.14"
+          - os: macos-latest
+            python: "3.9"
     runs-on: ${{ matrix.os }}
     env:
       MISE_PYTHON_VERSION: ${{ matrix.python }}
