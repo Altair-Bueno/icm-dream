@@ -1,0 +1,80 @@
+name: CI
+
+on:
+  workflow_dispatch:
+  pull_request:
+  push:
+    branches:
+      - master
+
+permissions:
+  contents: read
+
+env:
+  MISE_TASK_RUN_AUTO_INSTALL: "false"
+
+jobs:
+  typos:
+    name: typos
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5.6.2
+        with:
+          install_args: typos
+      - run: mise run typos
+
+  test-python:
+    name: Python tests (${{ matrix.os }}, ${{ matrix.python }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            python: "3.9"
+          - os: ubuntu-latest
+            python: "3.14"
+          - os: macos-latest
+            python: "3.9"
+    runs-on: ${{ matrix.os }}
+    env:
+      MISE_PYTHON_VERSION: ${{ matrix.python }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5.6.2
+        with:
+          install_args: python github:rtk-ai/icm
+      # icm's Linux builds load ONNX Runtime at run time
+      - if: runner.os == 'Linux'
+        run: mise exec -- icm embeddings download
+      # Test files run at the same time and share the model, so fetch it first
+      - name: Download the embedding model
+        run: |
+          mise exec -- icm store -t warm-up -c "Loads the embedding model"
+          mise exec -- icm embed --force
+        env:
+          ICM_DB: ${{ runner.temp }}/warm-up.db
+      - run: mise run test-python
+
+  test-workflow:
+    name: Workflow tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5.6.2
+        with:
+          install_args: node
+      - run: mise run test-workflow
+
+  ci-check:
+    name: Check all statuses are green
+    if: always()
+    needs:
+      - typos
+      - test-python
+      - test-workflow
+    runs-on: ubuntu-latest
+    steps:
+      - uses: re-actors/alls-green@v1.3.0
+        with:
+          jobs: ${{ toJSON(needs) }}
